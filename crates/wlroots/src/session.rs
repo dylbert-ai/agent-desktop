@@ -581,10 +581,19 @@ impl Session {
 
     /// Vertical wheel scroll in 15-unit steps; positive scrolls down.
     pub fn scroll(&mut self, steps: i32) -> Result<(), WlrError> {
+        use wayland_client::protocol::wl_pointer::{Axis, AxisSource};
         let p = self.pointer()?;
-        p.axis_discrete(now_ms(), wayland_client::protocol::wl_pointer::Axis::VerticalScroll, f64::from(steps) * 15.0, steps);
-        p.frame();
-        self.roundtrip()
+        let one = steps.signum();
+        // One frame per wheel notch: toolkits fold a multi-notch frame into a
+        // single step.
+        for _ in 0..steps.unsigned_abs() {
+            p.axis_source(AxisSource::Wheel);
+            p.axis_discrete(now_ms(), Axis::VerticalScroll, f64::from(one) * 15.0, one);
+            p.frame();
+            self.roundtrip()?;
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        Ok(())
     }
 
     /// Create the virtual pointer and keep it alive for `ms` (diagnostics).
