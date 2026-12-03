@@ -240,6 +240,7 @@ impl ObservationOps for LinuxAdapter {
         let base = crate::system::list_windows(self.bus(), filter, deadline);
         match base {
             Ok(mut windows) => {
+                crate::system::wlroots_support::note_peers(&windows);
                 let extra = crate::system::wlroots_support::extra_windows(&windows, filter);
                 windows.extend(extra);
                 Ok(windows)

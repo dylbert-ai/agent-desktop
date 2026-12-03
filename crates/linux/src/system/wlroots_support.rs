@@ -76,10 +76,42 @@ pub(crate) fn match_toplevel(window: &WindowInfo, tops: &[Toplevel]) -> Result<u
     }
 }
 
+static PEERS: std::sync::Mutex<Vec<WindowInfo>> = std::sync::Mutex::new(Vec::new());
+
+/// Remember the accessibility windows of this run, so same-title windows can
+/// be paired with compositor windows by creation order.
+pub(crate) fn note_peers(known: &[WindowInfo]) {
+    if let Ok(mut p) = PEERS.lock() {
+        *p = known.to_vec();
+    }
+}
+
+fn id_number(id: &str) -> u64 {
+    id.rsplit('-').next().and_then(|n| n.parse().ok()).unwrap_or(u64::MAX)
+}
+
+/// Pair by creation order: the accessibility object numbers and the
+/// compositor indexes both grow as windows open.
+fn by_creation_order(window: &WindowInfo, hits: &[usize]) -> Option<usize> {
+    let peers = PEERS.lock().ok()?;
+    let mut same: Vec<&WindowInfo> = peers
+        .iter()
+        .filter(|w| w.title == window.title && w.app == window.app)
+        .collect();
+    same.sort_by_key(|w| id_number(&w.id));
+    let pos = same.iter().position(|w| w.id == window.id)?;
+    let mut sorted = hits.to_vec();
+    sorted.sort_unstable();
+    (same.len() == sorted.len()).then(|| sorted[pos])
+}
+
 /// Several compositor windows share a title and app (two terminals): tell
 /// them apart by whether the accessibility bounds fill the screen (a
 /// maximized window) and, failing that, by who has focus.
 fn tie_break(window: &WindowInfo, live: &[&Toplevel], hits: &[usize]) -> Option<usize> {
+    if let Some(i) = by_creation_order(window, hits) {
+        return Some(i);
+    }
     let mut set: Vec<&Toplevel> = live.iter().copied().filter(|t| hits.contains(&t.index)).collect();
     if let Some(b) = window.bounds.as_ref().filter(|b| b.width > 0.0) {
         let big = b.width >= 1000.0;

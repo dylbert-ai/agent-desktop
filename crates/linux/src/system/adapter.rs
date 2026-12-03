@@ -60,6 +60,7 @@ impl SystemOps for LinuxAdapter {
         if crate::input::wlroots::active() {
             let filter = agent_desktop_core::WindowFilter { focused_only: false, app: None };
             let known = crate::system::list_windows(self.bus(), &filter, deadline).unwrap_or_default();
+            crate::system::wlroots_support::note_peers(&known);
             let extra = crate::system::wlroots_support::extra_windows(&known, &filter);
             if let Some(win) = extra.into_iter().find(|w| w.state.is_focused) {
                 return Ok(Some(win));
@@ -99,6 +100,9 @@ impl SystemOps for LinuxAdapter {
         lease: &InteractionLease,
     ) -> Result<DeliverySemantics, AdapterError> {
         if crate::input::wlroots::active() {
+            let filter = agent_desktop_core::WindowFilter { focused_only: false, app: None };
+            let known = crate::system::list_windows(self.bus(), &filter, Deadline::after(5000)?).unwrap_or_default();
+            crate::system::wlroots_support::note_peers(&known);
             return crate::system::wlroots_support::focus(win);
         }
         crate::system::focus::focus_window::focus_window(self.bus(), win, lease).map(|activation| {
