@@ -200,7 +200,16 @@ pub(crate) fn capture(target: &ScreenshotTarget, _deadline: Deadline) -> Result<
         let (ox, oy) = origin_of(top, offset).map_err(|m| failure(m, false))?;
         let (x0, y0, w, h) = session.layout_extent().map_err(|e| failure(e.to_string(), false))?;
         let (x, y) = (x0 + ox as i32, y0 + oy as i32);
-        command.arg("-g").arg(format!("{x},{y} {}x{}", w - ox as i32, h - oy as i32));
+        let (mut cw, mut ch) = (w - ox as i32, h - oy as i32);
+        if let Some(b) = &window.bounds {
+            // The window's own reported size wins when it is smaller than the
+            // free area (an on-screen keyboard shrinks a maximized window).
+            if b.width >= 1.0 && b.height >= 1.0 {
+                cw = cw.min(b.width.round() as i32);
+                ch = ch.min(b.height.round() as i32);
+            }
+        }
+        command.arg("-g").arg(format!("{x},{y} {cw}x{ch}"));
     }
     let index = match target {
         ScreenshotTarget::Screen(i) | ScreenshotTarget::Display { index: i, .. } => Some(*i),
