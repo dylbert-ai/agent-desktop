@@ -131,15 +131,15 @@ fn wlroots_point(
     verified: Option<&Point>,
     deadline: Deadline,
 ) -> Result<Point, AdapterError> {
-    let local = aim_point(world, element, verified, deadline)?;
     if verified.is_some() {
-        return Ok(local);
+        return aim_point(world, element, verified, deadline);
     }
-    let (ox, oy) = crate::system::wlroots_support::activated_origin().map_err(|m| {
+    let (ox, oy) = crate::system::wlroots_support::prepare_activated().map_err(|m| {
         AdapterError::new(ErrorCode::ActionFailed, m)
             .with_details(json!({"check": "geometry", "physical_delivery_started": false}))
             .with_disposition(DeliverySemantics::not_delivered())
     })?;
+    let local = aim_point(world, element, None, deadline)?;
     let point = Point { x: local.x + ox, y: local.y + oy };
     point.validate()?;
     Ok(point)

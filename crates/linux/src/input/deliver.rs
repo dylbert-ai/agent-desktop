@@ -89,6 +89,15 @@ pub(crate) fn drag(
                 &delivery,
             ))
         }
+        Backend::Wayland if super::wlroots::active() => {
+            let sent = super::wlroots::drag(params)?;
+            Ok(with_event_count(
+                OperationReport::drag_dispatched(params),
+                &Delivery {
+                    delivered_events: sent,
+                },
+            ))
+        }
         Backend::Wayland => Err(keysym_send::pointer_refusal("drag")),
     }
 }

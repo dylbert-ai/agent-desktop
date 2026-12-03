@@ -130,12 +130,20 @@ fn top_offset() -> f64 {
 
 /// Layout origin of the activated compositor window. The foreign-toplevel
 /// protocol gives no geometry, so only a fullscreen window (origin 0,0) or a
-/// maximized one (origin 0,0 plus the top bar offset, see top_offset, for a bar's
-/// exclusive zone) can be placed; anything else is refused.
-pub(crate) fn activated_origin() -> Result<(f64, f64), String> {
+/// maximized one (origin 0 plus the top bar offset) can be placed; a floating
+/// window is first maximized, since
+/// the compositor will not say where it sits. Call this before reading any
+/// element bounds: the window re-lays out when maximized.
+pub(crate) fn prepare_activated() -> Result<(f64, f64), String> {
     let mut session = Session::connect().map_err(|e| e.to_string())?;
     let tops = session.toplevels().map_err(|e| e.to_string())?;
-    let top = tops.iter().find(|t| t.activated && !t.closed).ok_or("no compositor window is activated")?;
+    let top = tops.iter().find(|t| t.activated && !t.closed).ok_or("no compositor window is activated")?.clone();
+    if !top.fullscreen && !top.maximized {
+        session.set_maximized(&top.index.to_string(), true).map_err(|e| e.to_string())?;
+    }
+    let mut session = Session::connect().map_err(|e| e.to_string())?;
+    let tops = session.toplevels().map_err(|e| e.to_string())?;
+    let top = tops.iter().find(|t| t.index == top.index || t.activated).ok_or("window vanished")?;
     origin_of(top, top_offset())
 }
 

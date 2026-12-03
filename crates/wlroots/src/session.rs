@@ -579,6 +579,54 @@ impl Session {
         Ok(())
     }
 
+    /// Ask the compositor to maximize (or restore) a window and wait for it.
+    pub fn set_maximized(&mut self, query: &str, on: bool) -> Result<Toplevel, WlrError> {
+        let i = self.find(query)?;
+        let h = self.state.toplevels[i].handle.clone();
+        if on {
+            h.unset_minimized();
+            h.set_maximized();
+        } else {
+            h.unset_maximized();
+        }
+        for _ in 0..30 {
+            self.roundtrip()?;
+            if self.state.toplevels[i].info.maximized == on {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                self.roundtrip()?;
+                return Ok(self.state.toplevels[i].info.clone());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Err(WlrError(format!("window did not become maximized={on}")))
+    }
+
+    /// Press at `from`, move to `to` in `ticks` steps of `tick_ms`, release.
+    pub fn drag(&mut self, from: (i32, i32), to: (i32, i32), ticks: u32, tick_ms: u64) -> Result<(), WlrError> {
+        use wayland_client::protocol::wl_pointer::ButtonState;
+        let sleep = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
+        self.move_to(from.0, from.1)?;
+        sleep(80);
+        let p = self.pointer()?;
+        p.button(now_ms(), 0x110, ButtonState::Pressed);
+        p.frame();
+        self.roundtrip()?;
+        sleep(120);
+        let ticks = ticks.max(1);
+        for k in 1..=ticks {
+            let f = f64::from(k) / f64::from(ticks);
+            let x = from.0 + ((f64::from(to.0 - from.0)) * f).round() as i32;
+            let y = from.1 + ((f64::from(to.1 - from.1)) * f).round() as i32;
+            self.move_to(x, y)?;
+            sleep(tick_ms);
+        }
+        sleep(150);
+        let p = self.pointer()?;
+        p.button(now_ms(), 0x110, ButtonState::Released);
+        p.frame();
+        self.roundtrip()
+    }
+
     /// Vertical wheel scroll in 15-unit steps; positive scrolls down.
     pub fn scroll(&mut self, steps: i32) -> Result<(), WlrError> {
         use wayland_client::protocol::wl_pointer::{Axis, AxisSource};

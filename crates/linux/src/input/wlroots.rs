@@ -58,7 +58,7 @@ pub(crate) fn mouse_event(event: &MouseEvent) -> Result<u32, AdapterError> {
     let result = match &event.kind {
         MouseEventKind::Move => session.move_to(x, y).map(|()| 1),
         MouseEventKind::Click { count } => session
-            .click(x, y, button, (*count).clamp(1, 2))
+            .click(x, y, button, (*count).clamp(1, 3))
             .map(|()| *count),
         MouseEventKind::Wheel { delta_y, .. } => session
             .move_to(x, y)
@@ -69,4 +69,15 @@ pub(crate) fn mouse_event(event: &MouseEvent) -> Result<u32, AdapterError> {
         }
     };
     result.map_err(|e| fail(&e, false))
+}
+
+pub(crate) fn drag(params: &agent_desktop_core::DragParams) -> Result<u32, AdapterError> {
+    let mut session = Session::connect().map_err(|e| fail(&e, false))?;
+    let at = |p: &agent_desktop_core::Point| (p.x.round() as i32, p.y.round() as i32);
+    let ms = params.duration_ms.unwrap_or(400);
+    let ticks = (ms / 20).clamp(2, 60) as u32;
+    session
+        .drag(at(&params.from), at(&params.to), ticks, ms / u64::from(ticks))
+        .map_err(|e| fail(&e, true))?;
+    Ok(2)
 }

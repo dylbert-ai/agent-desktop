@@ -164,7 +164,20 @@ impl ObservationOps for LinuxAdapter {
                 .map_or_else(Vec::new, |state| state.states);
             return Ok(agent_desktop_core::PointerObservation { bounds, states });
         }
-        crate::tree::live_read::observe_pointer(self.bus(), handle, deadline)
+        let mut seen = crate::tree::live_read::observe_pointer(self.bus(), handle, deadline)?;
+        if crate::input::wlroots::active() {
+            // AT-SPI bounds are window-relative here; hover and drag aim in layout space.
+            let (ox, oy) = crate::system::wlroots_support::prepare_activated().map_err(|m| {
+                AdapterError::new(agent_desktop_core::ErrorCode::ActionFailed, m)
+                    .with_disposition(agent_desktop_core::DeliverySemantics::not_delivered())
+            })?;
+            seen = crate::tree::live_read::observe_pointer(self.bus(), handle, deadline)?;
+            if let Some(b) = seen.bounds.as_mut() {
+                b.x += ox;
+                b.y += oy;
+            }
+        }
+        Ok(seen)
     }
 
     fn pointer_position_refusal(
