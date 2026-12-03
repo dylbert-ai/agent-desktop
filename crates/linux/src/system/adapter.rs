@@ -72,6 +72,9 @@ impl SystemOps for LinuxAdapter {
         win: &WindowInfo,
         deadline: Deadline,
     ) -> Result<WindowInfo, AdapterError> {
+        if win.id.starts_with("wl-") && crate::input::wlroots::active() {
+            return crate::system::wlroots_support::resolve_extra(win);
+        }
         crate::system::resolve_window_strict(self.bus(), win, deadline)
     }
 

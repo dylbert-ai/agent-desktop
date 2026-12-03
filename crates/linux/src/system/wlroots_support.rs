@@ -4,6 +4,7 @@
 use std::process::Command;
 
 use agent_desktop_core::{
+    ProcessId, WindowFilter, WindowState,
     AdapterError, Deadline, DeliverySemantics, ErrorCode, ImageBuffer, ImageFormat,
     ScreenshotTarget, WindowInfo,
 };
@@ -58,6 +59,51 @@ pub(crate) fn match_toplevel(window: &WindowInfo, tops: &[Toplevel]) -> Result<u
         )),
         _ => Err(format!("{} compositor windows match '{}'", hits.len(), window.title)),
     }
+}
+
+/// Compositor windows the accessibility tree does not show (apps without
+/// AT-SPI, such as foot), as listable windows with id `wl-<index>`.
+pub(crate) fn extra_windows(existing: &[WindowInfo], filter: &WindowFilter) -> Vec<WindowInfo> {
+    let Ok(mut session) = Session::connect() else { return Vec::new() };
+    let Ok(tops) = session.toplevels() else { return Vec::new() };
+    extras_from(existing, filter, &tops)
+}
+
+pub(crate) fn extras_from(existing: &[WindowInfo], filter: &WindowFilter, tops: &[Toplevel]) -> Vec<WindowInfo> {
+    let claimed: Vec<usize> = existing.iter().filter_map(|w| match_toplevel(w, tops).ok()).collect();
+    let query = filter.app.as_deref().map(norm);
+    tops.iter()
+        .filter(|t| !t.closed && !claimed.contains(&t.index))
+        .filter(|t| query.as_ref().is_none_or(|q| !q.is_empty() && (norm(&t.app_id).contains(q) || norm(&t.title).contains(q))))
+        .filter(|t| !filter.focused_only || t.activated)
+        .map(|t| WindowInfo {
+            id: format!("wl-{}", t.index),
+            title: t.title.clone(),
+            app: t.app_id.clone(),
+            pid: ProcessId::new(0),
+            process_instance: None,
+            bounds: None,
+            state: WindowState {
+                is_focused: t.activated,
+                accessible: false,
+                minimized: Some(t.minimized),
+                visible: Some(!t.minimized),
+            },
+        })
+        .collect()
+}
+
+/// A `wl-<index>` window is still the same compositor window.
+pub(crate) fn resolve_extra(win: &WindowInfo) -> Result<WindowInfo, AdapterError> {
+    let mut session = Session::connect().map_err(|e| failure(e.to_string(), false))?;
+    let tops = session.toplevels().map_err(|e| failure(e.to_string(), false))?;
+    let index = match_toplevel(win, &tops).map_err(|m| failure(m, false))?;
+    if win.id != format!("wl-{index}") {
+        return Err(failure(format!("window {} moved to wl-{index}", win.id), false));
+    }
+    let mut out = win.clone();
+    out.state.is_focused = tops.iter().any(|t| t.index == index && t.activated);
+    Ok(out)
 }
 
 fn failure(message: String, started: bool) -> AdapterError {
@@ -177,6 +223,18 @@ mod tests {
         let tops = [top(0, "foot", "shell"), top(1, "org.gnome.Terminal", "shell")];
         assert_eq!(match_toplevel(&win("foot", "shell"), &tops), Ok(0));
         assert!(match_toplevel(&win("unknown", "shell"), &tops).is_err());
+    }
+
+    #[test]
+    fn lists_unclaimed_toplevels() {
+        let tops = vec![top(0, "foot", "~"), top(1, "org.gnome.Nautilus", "Files")];
+        let known = vec![win("Nautilus", "Files")];
+        let f = WindowFilter { focused_only: false, app: None };
+        let ex = extras_from(&known, &f, &tops);
+        assert_eq!(ex.len(), 1);
+        assert_eq!(ex[0].app, "foot");
+        let q = WindowFilter { focused_only: false, app: Some("foot".into()) };
+        assert_eq!(extras_from(&[], &q, &tops).len(), 1);
     }
 
     #[test]

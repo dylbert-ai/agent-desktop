@@ -221,7 +221,20 @@ impl ObservationOps for LinuxAdapter {
         filter: &WindowFilter,
         deadline: Deadline,
     ) -> Result<Vec<WindowInfo>, AdapterError> {
-        crate::system::list_windows(self.bus(), filter, deadline)
+        if !crate::input::wlroots::active() {
+            return crate::system::list_windows(self.bus(), filter, deadline);
+        }
+        let base = crate::system::list_windows(self.bus(), filter, deadline);
+        let known = base.as_ref().map(|w| w.clone()).unwrap_or_default();
+        let extra = crate::system::wlroots_support::extra_windows(&known, filter);
+        match base {
+            Ok(mut windows) => {
+                windows.extend(extra);
+                Ok(windows)
+            }
+            Err(_) if !extra.is_empty() => Ok(extra),
+            Err(e) => Err(e),
+        }
     }
 
     fn query_app_inventory(
