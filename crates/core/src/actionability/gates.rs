@@ -167,6 +167,13 @@ pub(super) fn action_supported(
             ErrorCode::PolicyDenied,
         );
     }
+    if matches!(request.action, Action::Scroll(_, _))
+        && request.policy.allow_cursor_move
+        && request.policy.allow_focus_steal
+    {
+        // A headed scroll is a physical wheel turn; no semantic verb is needed.
+        return pass("supported_action");
+    }
     if matches!(request.action, Action::DoubleClick | Action::TripleClick) {
         if request.policy.allow_cursor_move && request.policy.allow_focus_steal {
             return pass("supported_action");
