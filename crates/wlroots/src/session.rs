@@ -658,6 +658,9 @@ impl Session {
             self.roundtrip()?;
             std::thread::sleep(std::time::Duration::from_millis(40));
         }
+        // Keep the pointer alive a moment: a browser animates the scroll and
+        // drops the gesture when the device disappears under it.
+        std::thread::sleep(std::time::Duration::from_millis(400));
         Ok(())
     }
 
