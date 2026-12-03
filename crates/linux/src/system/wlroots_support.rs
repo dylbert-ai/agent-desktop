@@ -36,6 +36,12 @@ fn norm(text: &str) -> String {
 /// The one toplevel that is this accessibility window, or why none is.
 pub(crate) fn match_toplevel(window: &WindowInfo, tops: &[Toplevel]) -> Result<usize, String> {
     let live: Vec<&Toplevel> = tops.iter().filter(|t| !t.closed).collect();
+    // A `wl-<index>` id names its compositor window outright.
+    if let Some(n) = window.id.strip_prefix("wl-").and_then(|n| n.parse::<usize>().ok()) {
+        if let Some(t) = live.iter().find(|t| t.index == n && t.title == window.title) {
+            return Ok(t.index);
+        }
+    }
     let by_title: Vec<&Toplevel> = live
         .iter()
         .copied()
