@@ -65,6 +65,7 @@ struct State {
     toplevels: Vec<Tl>,
     outputs: Vec<OutInfo>,
     out_ids: Vec<(u32, usize)>,
+    caps: u32,
 }
 
 pub struct Session {
@@ -78,13 +79,21 @@ pub struct Session {
     ptr_mgr: Option<zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1>,
     pointer: Option<zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1>,
     globals: Vec<(String, u32)>,
+    keepalive: Vec<zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1>,
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
 }
 impl Dispatch<wl_seat::WlSeat, ()> for State {
-    fn event(_: &mut Self, _: &wl_seat::WlSeat, _: wl_seat::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(st: &mut Self, _: &wl_seat::WlSeat, ev: wl_seat::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_seat::Event::Capabilities { capabilities } = ev {
+            st.caps = match capabilities {
+                wayland_client::WEnum::Value(v) => v.bits(),
+                _ => 0,
+            };
+        }
+    }
 }
 impl Dispatch<zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, ()> for State {
     fn event(_: &mut Self, _: &zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, _: zwp_virtual_keyboard_manager_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
@@ -199,7 +208,7 @@ impl Session {
         }
         queue.roundtrip(&mut state).map_err(err("roundtrip"))?;
         queue.roundtrip(&mut state).map_err(err("roundtrip"))?;
-        Ok(Self { conn, queue, qh, state, seat, toplevel_mgr, kbd_mgr, ptr_mgr, pointer: None, globals })
+        Ok(Self { conn, queue, qh, state, seat, toplevel_mgr, kbd_mgr, ptr_mgr, pointer: None, globals, keepalive: Vec::new() })
     }
 
     /// Interface names and versions the compositor advertises.
@@ -255,23 +264,73 @@ impl Session {
         }
     }
 
-    pub fn focus(&mut self, query: &str) -> Result<Toplevel, WlrError> {
+    pub fn focus(&mut self, query: &str, allow_click: bool) -> Result<Toplevel, WlrError> {
+        let (log, ok) = self.focus_diag(query, allow_click)?;
         let i = self.find(query)?;
-        let h = self.state.toplevels[i].handle.clone();
-        h.unset_minimized();
-        h.activate(&self.seat);
-        for _ in 0..20 {
+        if ok {
+            return Ok(self.state.toplevels[i].info.clone());
+        }
+        Err(WlrError(format!("window never reported activated. {}", log.join(" ; "))))
+    }
+    fn wait_active(&mut self, i: usize, polls: u32) -> Result<bool, WlrError> {
+        for _ in 0..polls {
             self.roundtrip()?;
             if self.state.toplevels[i].info.activated {
-                return Ok(self.state.toplevels[i].info.clone());
+                return Ok(true);
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let info = self.state.toplevels[i].info.clone();
-        Err(WlrError(format!(
-            "activate sent but window {}:{} did not report activated within 1s (the compositor may refuse focus requests)",
-            info.index, info.app_id
-        )))
+        Ok(false)
+    }
+
+    /// Try focus strategies in order and log each one. Strategy 2 keeps a
+    /// virtual keyboard alive so the seat has a keyboard while activating.
+    /// Strategy 3 clicks the output centre and only runs when `allow_click`.
+    pub fn focus_diag(&mut self, query: &str, allow_click: bool) -> Result<(Vec<String>, bool), WlrError> {
+        let i = self.find(query)?;
+        self.roundtrip()?;
+        let mut log = vec![format!("seat_caps={} (1=pointer,2=keyboard,4=touch)", self.state.caps)];
+        let h = self.state.toplevels[i].handle.clone();
+        log.push(format!("before: {}", self.describe(i)));
+        h.unset_minimized();
+        h.activate(&self.seat);
+        let ok = self.wait_active(i, 10)?;
+        log.push(format!("1 activate: activated={ok} {}", self.describe(i)));
+        if ok {
+            return Ok((log, true));
+        }
+        let map = {
+            let mut m = Keymap::new();
+            m.code(Sym::Char('a'));
+            m
+        };
+        let kbd = self.keyboard(&map)?;
+        kbd.modifiers(0, 0, 0, 0);
+        self.keepalive.push(kbd);
+        self.roundtrip()?;
+        self.roundtrip()?;
+        log.push(format!("seat_caps_after_vkbd={}", self.state.caps));
+        h.activate(&self.seat);
+        let ok = self.wait_active(i, 10)?;
+        log.push(format!("2 activate with live virtual keyboard: activated={ok} {}", self.describe(i)));
+        if ok {
+            return Ok((log, true));
+        }
+        if allow_click {
+            let (x0, y0, w, hh) = self.layout_extent()?;
+            self.click(x0 + w / 2, y0 + hh / 2, "left", 1)?;
+            let ok = self.wait_active(i, 10)?;
+            log.push(format!("3 click output centre: activated={ok} {}", self.describe(i)));
+            if ok {
+                return Ok((log, true));
+            }
+        }
+        Ok((log, false))
+    }
+
+    fn describe(&self, i: usize) -> String {
+        let t = &self.state.toplevels[i].info;
+        format!("window {}:{} activated={} maximized={} minimized={}", t.index, t.app_id, t.activated, t.maximized, t.minimized)
     }
 
     pub fn close_window(&mut self, query: &str) -> Result<Toplevel, WlrError> {

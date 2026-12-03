@@ -8,7 +8,7 @@ fn tl_json(t: &Toplevel) -> Value {
 }
 
 fn usage() -> WlrError {
-    WlrError("usage: agent-desktop-wlr <probe|testwin [MS]|diag [MS]|list|focus Q|close Q|type TEXT|key COMBO|click X Y [left|right|middle] [--double]|move X Y|scroll N|screenshot PATH [X,Y WxH]>".into())
+    WlrError("usage: agent-desktop-wlr <probe|testwin [MS]|act Q TEXT [--click]|diag Q [--click]|list|focus Q [--click]|close Q|type TEXT|key COMBO|click X Y [left|right|middle] [--double]|move X Y|scroll N|screenshot PATH [X,Y WxH]>".into())
 }
 
 fn num(s: Option<&String>) -> Result<i32, WlrError> {
@@ -45,7 +45,18 @@ fn run(args: &[String]) -> Result<Value, WlrError> {
             Ok(json!({"protocols": have, "outputs": outs}))
         }
         "list" => Ok(json!({"windows": s.toplevels()?.iter().map(tl_json).collect::<Vec<_>>()})),
-        "focus" => Ok(json!({"window": tl_json(&s.focus(args.get(1).ok_or_else(usage)?)?)})),
+        "focus" => Ok(json!({"window": tl_json(&s.focus(args.get(1).ok_or_else(usage)?, args.iter().any(|a| a == "--click"))?)})),
+        "act" => {
+            // focus + type in ONE process so a virtual keyboard stays alive
+            let click = args.iter().any(|a| a == "--click");
+            let w = s.focus(args.get(1).ok_or_else(usage)?, click)?;
+            let n = s.type_text(args.get(2).ok_or_else(usage)?, 4)?;
+            Ok(json!({"window": tl_json(&w), "typed": n}))
+        }
+        "diag" => {
+            let (log, ok) = s.focus_diag(args.get(1).ok_or_else(usage)?, args.iter().any(|a| a == "--click"))?;
+            Ok(json!({"activated": ok, "log": log}))
+        }
         "close" => Ok(json!({"closed": tl_json(&s.close_window(args.get(1).ok_or_else(usage)?)?)})),
         "type" => Ok(json!({"typed": s.type_text(args.get(1).ok_or_else(usage)?, 4)?})),
         "key" => {
