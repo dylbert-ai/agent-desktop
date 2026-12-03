@@ -153,6 +153,8 @@ fn physical_step(backend: &Backend, operation: &'static str) -> ActionStep {
     let label = match (backend, operation) {
         (Backend::X11(_), "type_text") => "XTEST.type_text",
         (Backend::X11(_), _) => "XTEST.press_key",
+        (Backend::Wayland, "type_text") if crate::input::wlroots::active() => "wlroots.virtual_keyboard.type_text",
+        (Backend::Wayland, _) if crate::input::wlroots::active() => "wlroots.virtual_keyboard.press_key",
         (Backend::Wayland, "type_text") => "RemoteDesktop.type_text",
         (Backend::Wayland, _) => "RemoteDesktop.press_key",
     };

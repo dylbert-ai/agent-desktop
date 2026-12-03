@@ -121,7 +121,7 @@ pub(crate) fn focus(window: &WindowInfo) -> Result<DeliverySemantics, AdapterErr
     let tops = session.toplevels().map_err(|e| failure(e.to_string(), false))?;
     let index = match_toplevel(window, &tops).map_err(|m| failure(m, false))?;
     session
-        .focus(&index.to_string(), false)
+        .focus(&index.to_string(), true)
         .map_err(|e| failure(e.to_string(), true))?;
     Ok(DeliverySemantics::delivered_unverified())
 }
