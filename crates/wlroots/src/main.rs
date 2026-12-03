@@ -8,7 +8,7 @@ fn tl_json(t: &Toplevel) -> Value {
 }
 
 fn usage() -> WlrError {
-    WlrError("usage: agent-desktop-wlr <probe|testwin [MS]|act Q TEXT [--click]|diag Q [--click]|utype TEXT|ukey COMBO|uclick X Y|globals|list|focus Q [--click]|close Q|type TEXT|key COMBO|click X Y [left|right|middle] [--double]|move X Y|scroll N|screenshot PATH [X,Y WxH]>".into())
+    WlrError("usage: agent-desktop-wlr <probe|testwin [MS]|act Q TEXT [--click]|diag Q [--click]|utype TEXT|ukey COMBO|uclick X Y|power [on|off]|globals|list|focus Q [--click]|close Q|type TEXT|key COMBO|click X Y [left|right|middle] [--double]|move X Y|scroll N|screenshot PATH [X,Y WxH]>".into())
 }
 
 fn num(s: Option<&String>) -> Result<i32, WlrError> {
@@ -59,6 +59,14 @@ fn run(args: &[String]) -> Result<Value, WlrError> {
                 .collect();
             let outs: Vec<Value> = s.outputs().iter().map(|o| json!({"name": o.0, "x": o.1, "y": o.2, "w": o.3, "h": o.4})).collect();
             Ok(json!({"protocols": have, "outputs": outs}))
+        }
+        "power" => {
+            let set = match args.get(1).map(String::as_str) {
+                Some("on") => Some(true),
+                Some("off") => Some(false),
+                _ => None,
+            };
+            Ok(json!({"power": s.power(set)?}))
         }
         "globals" => Ok(json!({"globals": s.globals().iter().map(|g| format!("{} v{}", g.0, g.1)).collect::<Vec<_>>()})),
         "list" => Ok(json!({"windows": s.toplevels()?.iter().map(tl_json).collect::<Vec<_>>()})),

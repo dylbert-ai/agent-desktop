@@ -96,7 +96,13 @@ impl Dispatch<wl_buffer::WlBuffer, ()> for Tw {
     fn event(_: &mut Self, _: &wl_buffer::WlBuffer, _: wl_buffer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 impl Dispatch<wl_surface::WlSurface, ()> for Tw {
-    fn event(_: &mut Self, _: &wl_surface::WlSurface, _: wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(st: &mut Self, _: &wl_surface::WlSurface, ev: wl_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match ev {
+            wl_surface::Event::Enter { .. } => emit(st, json!({"ev": "surface_enter"})),
+            wl_surface::Event::Leave { .. } => emit(st, json!({"ev": "surface_leave"})),
+            _ => {}
+        }
+    }
 }
 impl Dispatch<xdg_wm_base::XdgWmBase, ()> for Tw {
     fn event(_: &mut Self, base: &xdg_wm_base::XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
@@ -110,12 +116,15 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for Tw {
         if let xdg_surface::Event::Configure { serial } = event {
             xs.ack_configure(serial);
             st.configured = true;
+            emit(st, json!({"ev": "xdg_configure", "serial": serial}));
         }
     }
 }
 impl Dispatch<xdg_toplevel::XdgToplevel, ()> for Tw {
     fn event(st: &mut Self, _: &xdg_toplevel::XdgToplevel, event: xdg_toplevel::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let xdg_toplevel::Event::Configure { states, .. } = event {
+        if let xdg_toplevel::Event::Configure { states, width, height } = event {
+            let raw: Vec<u32> = states.chunks_exact(4).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect();
+            emit(st, json!({"ev": "toplevel_configure", "w": width, "h": height, "states": raw}));
             let act = states.chunks_exact(4).any(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]) == 4);
             if act != st.activated {
                 st.activated = act;

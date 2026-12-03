@@ -11,6 +11,7 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1 as handle, zwlr_foreign_toplevel_manager_v1 as manager,
 };
+use wayland_protocols_wlr::output_power_management::v1::client::{zwlr_output_power_manager_v1, zwlr_output_power_v1};
 use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1,
 };
@@ -66,6 +67,7 @@ struct State {
     outputs: Vec<OutInfo>,
     out_ids: Vec<(u32, usize)>,
     caps: u32,
+    power: Vec<(usize, i64)>,
 }
 
 pub struct Session {
@@ -84,6 +86,29 @@ pub struct Session {
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+}
+impl Dispatch<zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1, ()> for State {
+    fn event(_: &mut Self, _: &zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1, _: zwlr_output_power_manager_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+impl Dispatch<zwlr_output_power_v1::ZwlrOutputPowerV1, usize> for State {
+    fn event(st: &mut Self, _: &zwlr_output_power_v1::ZwlrOutputPowerV1, ev: zwlr_output_power_v1::Event, idx: &usize, _: &Connection, _: &QueueHandle<Self>) {
+        match ev {
+            zwlr_output_power_v1::Event::Mode { mode } => {
+                let v = match mode {
+                    wayland_client::WEnum::Value(zwlr_output_power_v1::Mode::On) => 1,
+                    wayland_client::WEnum::Value(_) => 0,
+                    _ => -1,
+                };
+                st.power.retain(|p| p.0 != *idx);
+                st.power.push((*idx, v));
+            }
+            zwlr_output_power_v1::Event::Failed => {
+                st.power.retain(|p| p.0 != *idx);
+                st.power.push((*idx, -2));
+            }
+            _ => {}
+        }
+    }
 }
 impl Dispatch<wl_seat::WlSeat, ()> for State {
     fn event(st: &mut Self, _: &wl_seat::WlSeat, ev: wl_seat::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
@@ -216,6 +241,48 @@ impl Session {
         &self.globals
     }
 
+    /// Read (and optionally set) output power. -2 = failed/unsupported.
+    pub fn power(&mut self, set: Option<bool>) -> Result<Vec<String>, WlrError> {
+        let conn_globals = self.globals.iter().any(|g| g.0 == "zwlr_output_power_manager_v1");
+        if !conn_globals {
+            return Err(WlrError("no zwlr_output_power_manager_v1".into()));
+        }
+        let (list, _q) = {
+            let (l, q) = registry_queue_init::<State>(&self.conn).map_err(err("registry"))?;
+            (l, q)
+        };
+        let mgr = list
+            .bind::<zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1, _, _>(&self.qh, 1..=1, ())
+            .map_err(err("power manager bind"))?;
+        let mut objs = vec![];
+        for (i, o) in self.state.outputs.iter().enumerate() {
+            if let Some(wl) = &o.wl {
+                objs.push((i, mgr.get_output_power(wl, &self.qh, i)));
+            }
+        }
+        self.roundtrip()?;
+        self.roundtrip()?;
+        let mut out = vec![];
+        for (i, _) in &objs {
+            out.push(format!("{}: mode before = {}", self.state.outputs[*i].name, mode_name(&self.state.power, *i)));
+        }
+        if let Some(on) = set {
+            for (_, p) in &objs {
+                p.set_mode(if on { zwlr_output_power_v1::Mode::On } else { zwlr_output_power_v1::Mode::Off });
+            }
+            self.roundtrip()?;
+            self.roundtrip()?;
+            for (i, _) in &objs {
+                out.push(format!("{}: mode after = {}", self.state.outputs[*i].name, mode_name(&self.state.power, *i)));
+            }
+        }
+        for (_, p) in objs {
+            p.destroy();
+        }
+        self.roundtrip()?;
+        Ok(out)
+    }
+
     pub fn outputs(&self) -> Vec<(String, i32, i32, i32, i32)> {
         self.state.outputs.iter().map(|o| (o.name.clone(), o.x, o.y, o.w, o.h)).collect()
     }
@@ -270,7 +337,7 @@ impl Session {
         if ok {
             return Ok(self.state.toplevels[i].info.clone());
         }
-        Err(WlrError(format!("window never reported activated. {}", log.join(" ; "))))
+        Err(WlrError(format!("window never reported activated; the screen may be locked (lock screens hold focus) or the output is off: try `power on` and unlock. {}", log.join(" ; "))))
     }
     fn wait_active(&mut self, i: usize, polls: u32) -> Result<bool, WlrError> {
         for _ in 0..polls {
@@ -510,3 +577,12 @@ impl Session {
     }
 }
 
+
+fn mode_name(p: &[(usize, i64)], i: usize) -> &'static str {
+    match p.iter().find(|x| x.0 == i).map(|x| x.1) {
+        Some(1) => "on",
+        Some(0) => "off",
+        Some(-2) => "failed",
+        _ => "unknown",
+    }
+}
