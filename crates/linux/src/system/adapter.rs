@@ -64,6 +64,9 @@ impl SystemOps for LinuxAdapter {
             if let Some(win) = extra.into_iter().find(|w| w.state.is_focused) {
                 return Ok(Some(win));
             }
+            if let Some(win) = crate::system::wlroots_support::focused_known(&known) {
+                return Ok(Some(win));
+            }
         }
         let mut window = crate::system::focused_window(self.bus(), deadline)?;
         if let Some(win) = window.as_mut()

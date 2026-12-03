@@ -98,6 +98,20 @@ fn tie_break(window: &WindowInfo, live: &[&Toplevel], hits: &[usize]) -> Option<
     }
 }
 
+/// The accessibility window whose compositor window is the activated one.
+/// Same-title windows are told apart by `match_toplevel`.
+pub(crate) fn focused_known(known: &[WindowInfo]) -> Option<WindowInfo> {
+    let mut session = Session::connect().ok()?;
+    let tops = session.toplevels().ok()?;
+    known.iter().find_map(|w| {
+        let i = match_toplevel(w, &tops).ok()?;
+        tops.iter().find(|t| t.index == i && t.activated)?;
+        let mut out = w.clone();
+        out.state.is_focused = true;
+        Some(out)
+    })
+}
+
 /// Compositor windows the accessibility tree does not show (apps without
 /// AT-SPI, such as foot), as listable windows with id `wl-<index>`.
 pub(crate) fn extra_windows(existing: &[WindowInfo], filter: &WindowFilter) -> Vec<WindowInfo> {
