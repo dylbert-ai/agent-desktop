@@ -71,7 +71,30 @@ pub(crate) fn match_toplevel(window: &WindowInfo, tops: &[Toplevel]) -> Result<u
             window.app,
             live.iter().map(|t| format!("{}:{}", t.app_id, t.title)).collect::<Vec<_>>().join(" | ")
         )),
-        _ => Err(format!("{} compositor windows match '{}'", hits.len(), window.title)),
+        _ => tie_break(window, &live, &hits)
+            .ok_or_else(|| format!("{} compositor windows match '{}'", hits.len(), window.title)),
+    }
+}
+
+/// Several compositor windows share a title and app (two terminals): tell
+/// them apart by whether the accessibility bounds fill the screen (a
+/// maximized window) and, failing that, by who has focus.
+fn tie_break(window: &WindowInfo, live: &[&Toplevel], hits: &[usize]) -> Option<usize> {
+    let mut set: Vec<&Toplevel> = live.iter().copied().filter(|t| hits.contains(&t.index)).collect();
+    if let Some(b) = window.bounds.as_ref().filter(|b| b.width > 0.0) {
+        let big = b.width >= 1000.0;
+        let by_size: Vec<&Toplevel> = set.iter().copied().filter(|t| (t.maximized || t.fullscreen) == big).collect();
+        if by_size.len() == 1 {
+            return Some(by_size[0].index);
+        }
+        if !by_size.is_empty() {
+            set = by_size;
+        }
+    }
+    let by_focus: Vec<&Toplevel> = set.iter().copied().filter(|t| t.activated == window.state.is_focused).collect();
+    match by_focus.as_slice() {
+        [one] => Some(one.index),
+        _ => None,
     }
 }
 
@@ -297,6 +320,21 @@ mod tests {
         let tops = [top(0, "foot", "shell"), top(1, "org.gnome.Terminal", "shell")];
         assert_eq!(match_toplevel(&win("foot", "shell"), &tops), Ok(0));
         assert!(match_toplevel(&win("unknown", "shell"), &tops).is_err());
+    }
+
+    #[test]
+    fn same_title_same_app_is_split_by_size() {
+        let mut a = top(4, "org.gnome.Terminal", "t");
+        a.maximized = true;
+        let b = top(5, "org.gnome.Terminal", "t");
+        let tops = [a, b];
+        let mut small = win("gnome-terminal", "t");
+        small.bounds = Some(agent_desktop_core::Rect { x: 0.0, y: 0.0, width: 556.0, height: 329.0 });
+        assert_eq!(match_toplevel(&small, &tops), Ok(5));
+        let mut big = small.clone();
+        big.bounds = Some(agent_desktop_core::Rect { x: 0.0, y: 0.0, width: 1024.0, height: 742.0 });
+        assert_eq!(match_toplevel(&big, &tops), Ok(4));
+        assert!(match_toplevel(&win("gnome-terminal", "t"), &tops).is_err());
     }
 
     #[test]
