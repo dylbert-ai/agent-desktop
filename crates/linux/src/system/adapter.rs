@@ -57,6 +57,14 @@ impl SystemOps for LinuxAdapter {
     }
 
     fn focused_window(&self, deadline: Deadline) -> Result<Option<WindowInfo>, AdapterError> {
+        if crate::input::wlroots::active() {
+            let filter = agent_desktop_core::WindowFilter { focused_only: false, app: None };
+            let known = crate::system::list_windows(self.bus(), &filter, deadline).unwrap_or_default();
+            let extra = crate::system::wlroots_support::extra_windows(&known, &filter);
+            if let Some(win) = extra.into_iter().find(|w| w.state.is_focused) {
+                return Ok(Some(win));
+            }
+        }
         let mut window = crate::system::focused_window(self.bus(), deadline)?;
         if let Some(win) = window.as_mut()
             && crate::input::wlroots::active()
