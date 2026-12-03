@@ -479,11 +479,28 @@ impl Session {
             return Err(WlrError("too many distinct keysyms in one call".into()));
         }
         let kbd = self.keyboard(&map)?;
-        for (code, down) in &codes {
+        // Toolkits read Ctrl/Alt/Shift from the modifier state, not from the
+        // modifier key events, so a modifier step also updates that state.
+        let bit = |sym: u32| match sym {
+            0xffe1 | 0xffe2 => 1u32,
+            0xffe3 | 0xffe4 => 4,
+            0xffe9 | 0xffea => 8,
+            0xffeb | 0xffec => 64,
+            _ => 0,
+        };
+        let mut mask = 0u32;
+        for ((code, down), (sym, _)) in codes.iter().zip(steps.iter()) {
+            let b = bit(*sym);
             kbd.key(now_ms(), *code, u32::from(*down));
+            if b != 0 {
+                if *down { mask |= b } else { mask &= !b }
+                kbd.modifiers(mask, 0, 0, 0);
+            }
             self.roundtrip()?;
-            std::thread::sleep(std::time::Duration::from_millis(4));
+            let hold = if b == 0 && *down && mask != 0 { 40 } else { 4 };
+            std::thread::sleep(std::time::Duration::from_millis(hold));
         }
+        kbd.modifiers(0, 0, 0, 0);
         kbd.destroy();
         self.roundtrip()?;
         Ok(codes.len())

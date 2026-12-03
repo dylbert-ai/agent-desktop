@@ -62,6 +62,7 @@ pub(crate) fn mouse_event(event: &MouseEvent) -> Result<u32, AdapterError> {
             .map(|()| *count),
         MouseEventKind::Wheel { delta_y, .. } => session
             .move_to(x, y)
+            .map(|()| std::thread::sleep(std::time::Duration::from_millis(120)))
             .and_then(|()| session.scroll((delta_y / 15.0).round() as i32))
             .map(|()| 1),
         MouseEventKind::Down | MouseEventKind::Up => {
