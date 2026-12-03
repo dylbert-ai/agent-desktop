@@ -1,0 +1,192 @@
+//! Window focus and screen capture on wlroots-style compositors (labwc, sway,
+//! river). Windows keep their accessibility identity; the compositor's
+//! foreign-toplevel list is matched to them by title and app id.
+use std::process::Command;
+
+use agent_desktop_core::{
+    AdapterError, Deadline, DeliverySemantics, ErrorCode, ImageBuffer, ImageFormat,
+    ScreenshotTarget, WindowInfo,
+};
+use agent_desktop_wlroots::{Session, Toplevel};
+use serde_json::json;
+
+fn norm(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// The one toplevel that is this accessibility window, or why none is.
+pub(crate) fn match_toplevel(window: &WindowInfo, tops: &[Toplevel]) -> Result<usize, String> {
+    let live: Vec<&Toplevel> = tops.iter().filter(|t| !t.closed).collect();
+    let by_title: Vec<&Toplevel> = live
+        .iter()
+        .copied()
+        .filter(|t| !window.title.is_empty() && t.title == window.title)
+        .collect();
+    let app = norm(&window.app);
+    let narrow = |set: Vec<&Toplevel>| -> Vec<usize> {
+        let with_app: Vec<usize> = set
+            .iter()
+            .filter(|t| !app.is_empty() && (norm(&t.app_id).contains(&app) || app.contains(&norm(&t.app_id))))
+            .map(|t| t.index)
+            .collect();
+        if with_app.is_empty() {
+            set.iter().map(|t| t.index).collect()
+        } else {
+            with_app
+        }
+    };
+    let hits = if by_title.is_empty() {
+        let by_app: Vec<&Toplevel> = live
+            .iter()
+            .copied()
+            .filter(|t| !app.is_empty() && norm(&t.app_id).contains(&app))
+            .collect();
+        by_app.iter().map(|t| t.index).collect()
+    } else {
+        narrow(by_title)
+    };
+    match hits.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(format!(
+            "no compositor window matches '{}' ({}); open: {}",
+            window.title,
+            window.app,
+            live.iter().map(|t| format!("{}:{}", t.app_id, t.title)).collect::<Vec<_>>().join(" | ")
+        )),
+        _ => Err(format!("{} compositor windows match '{}'", hits.len(), window.title)),
+    }
+}
+
+fn failure(message: String, started: bool) -> AdapterError {
+    AdapterError::new(ErrorCode::ActionNotSupported, message)
+        .with_details(json!({"cause": "wlroots_session", "physical_delivery_started": started}))
+        .with_disposition(if started {
+            DeliverySemantics::uncertain()
+        } else {
+            DeliverySemantics::not_delivered()
+        })
+}
+
+pub(crate) fn focus(window: &WindowInfo) -> Result<DeliverySemantics, AdapterError> {
+    let mut session = Session::connect().map_err(|e| failure(e.to_string(), false))?;
+    let tops = session.toplevels().map_err(|e| failure(e.to_string(), false))?;
+    let index = match_toplevel(window, &tops).map_err(|m| failure(m, false))?;
+    session
+        .focus(&index.to_string(), false)
+        .map_err(|e| failure(e.to_string(), true))?;
+    Ok(DeliverySemantics::delivered_unverified())
+}
+
+/// The title of the compositor's activated window, when it has one.
+pub(crate) fn activated_title() -> Option<String> {
+    let mut session = Session::connect().ok()?;
+    let tops = session.toplevels().ok()?;
+    tops.into_iter().find(|t| t.activated).map(|t| t.title)
+}
+
+fn png_size(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 24 || &data[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let w = u32::from_be_bytes(data[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(data[20..24].try_into().ok()?);
+    Some((w, h))
+}
+
+/// Captures the screen with grim, which speaks wlr-screencopy.
+pub(crate) fn capture(target: &ScreenshotTarget, _deadline: Deadline) -> Result<ImageBuffer, AdapterError> {
+    let mut command = Command::new("grim");
+    let index = match target {
+        ScreenshotTarget::Screen(i) | ScreenshotTarget::Display { index: i, .. } => Some(*i),
+        _ => None,
+    };
+    if let Some(i) = index {
+        let session = Session::connect().map_err(|e| failure(e.to_string(), false))?;
+        let outs = session.outputs();
+        let name = outs
+            .get(i)
+            .map(|o| o.0.clone())
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| failure(format!("no output at index {i}"), false))?;
+        command.arg("-o").arg(name);
+    }
+    let out = command
+        .arg("-")
+        .output()
+        .map_err(|e| failure(format!("grim is not runnable ({e}); install grim for screenshots"), false))?;
+    if !out.status.success() {
+        return Err(failure(
+            format!("grim failed: {}", String::from_utf8_lossy(&out.stderr).trim()),
+            false,
+        ));
+    }
+    let (width, height) = png_size(&out.stdout)
+        .ok_or_else(|| failure("grim returned data that is not a PNG".into(), false))?;
+    Ok(ImageBuffer {
+        data: out.stdout,
+        format: ImageFormat::Png,
+        width,
+        height,
+        scale_factor: 1.0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_desktop_core::WindowState;
+
+    fn top(index: usize, app_id: &str, title: &str) -> Toplevel {
+        Toplevel {
+            index,
+            title: title.into(),
+            app_id: app_id.into(),
+            activated: false,
+            minimized: false,
+            maximized: false,
+            fullscreen: false,
+            closed: false,
+        }
+    }
+
+    fn win(app: &str, title: &str) -> WindowInfo {
+        WindowInfo {
+            id: "w".into(),
+            title: title.into(),
+            app: app.into(),
+            pid: 1.into(),
+            process_instance: None,
+            bounds: None,
+            state: WindowState::default(),
+        }
+    }
+
+    #[test]
+    fn matches_by_title_then_app() {
+        let tops = [top(0, "org.gnome.Terminal", "tablet: ~"), top(1, "firefox", "Docs")];
+        assert_eq!(match_toplevel(&win("gnome-terminal", "tablet: ~"), &tops), Ok(0));
+        assert_eq!(match_toplevel(&win("Firefox", "other"), &tops), Ok(1));
+        assert!(match_toplevel(&win("zzz", "none"), &tops).is_err());
+    }
+
+    #[test]
+    fn same_title_is_split_by_app() {
+        let tops = [top(0, "foot", "shell"), top(1, "org.gnome.Terminal", "shell")];
+        assert_eq!(match_toplevel(&win("foot", "shell"), &tops), Ok(0));
+        assert!(match_toplevel(&win("unknown", "shell"), &tops).is_err());
+    }
+
+    #[test]
+    fn reads_png_size() {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&[0, 0, 0, 13]);
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&1024u32.to_be_bytes());
+        png.extend_from_slice(&768u32.to_be_bytes());
+        assert_eq!(png_size(&png), Some((1024, 768)));
+        assert_eq!(png_size(b"nope"), None);
+    }
+}

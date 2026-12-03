@@ -46,7 +46,13 @@ pub(crate) fn capture_with(
     target: ScreenshotTarget,
     deadline: Deadline,
 ) -> Result<ImageBuffer, AdapterError> {
-    capture_through(env, route, target, deadline, &capture_wayland)
+    capture_through(env, route, target, deadline, &|t, d| {
+        if crate::input::wlroots::active() {
+            crate::system::wlroots_support::capture(t, d)
+        } else {
+            capture_wayland(t, d)
+        }
+    })
 }
 
 pub(crate) type PortalCapture<'a> =

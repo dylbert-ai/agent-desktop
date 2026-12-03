@@ -57,7 +57,14 @@ impl SystemOps for LinuxAdapter {
     }
 
     fn focused_window(&self, deadline: Deadline) -> Result<Option<WindowInfo>, AdapterError> {
-        crate::system::focused_window(self.bus(), deadline)
+        let mut window = crate::system::focused_window(self.bus(), deadline)?;
+        if let Some(win) = window.as_mut()
+            && crate::input::wlroots::active()
+        {
+            win.state.is_focused =
+                crate::system::wlroots_support::activated_title().as_deref() == Some(win.title.as_str());
+        }
+        Ok(window)
     }
 
     fn resolve_window_strict(
@@ -77,6 +84,9 @@ impl SystemOps for LinuxAdapter {
         win: &WindowInfo,
         lease: &InteractionLease,
     ) -> Result<DeliverySemantics, AdapterError> {
+        if crate::input::wlroots::active() {
+            return crate::system::wlroots_support::focus(win);
+        }
         crate::system::focus::focus_window::focus_window(self.bus(), win, lease).map(|activation| {
             if activation.dispatched() {
                 DeliverySemantics::delivered_unverified()
