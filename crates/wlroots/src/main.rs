@@ -8,7 +8,7 @@ fn tl_json(t: &Toplevel) -> Value {
 }
 
 fn usage() -> WlrError {
-    WlrError("usage: agent-desktop-wlr <probe|testwin [MS]|act Q TEXT [--click]|diag Q [--click]|utype TEXT|ukey COMBO|uclick X Y|power [on|off]|globals|list|focus Q [--click]|close Q|type TEXT|key COMBO|click X Y [left|right|middle] [--double]|move X Y|scroll N|screenshot PATH [X,Y WxH]>".into())
+    WlrError("usage: agent-desktop-wlr <probe|testwin [MS]|act Q TEXT [--click]|diag Q [--click]|utype TEXT|ukey COMBO|uclick X Y|power [on|off]|globals|list|focus Q [--click]|close Q|max Q|unmax Q|type TEXT|key COMBO|click X Y [left|right|middle] [--double]|move X Y|scroll N|screenshot PATH [X,Y WxH]>".into())
 }
 
 fn num(s: Option<&String>) -> Result<i32, WlrError> {
@@ -71,6 +71,10 @@ fn run(args: &[String]) -> Result<Value, WlrError> {
         "globals" => Ok(json!({"globals": s.globals().iter().map(|g| format!("{} v{}", g.0, g.1)).collect::<Vec<_>>()})),
         "list" => Ok(json!({"windows": s.toplevels()?.iter().map(tl_json).collect::<Vec<_>>()})),
         "focus" => Ok(json!({"window": tl_json(&s.focus(args.get(1).ok_or_else(usage)?, args.iter().any(|a| a == "--click"))?)})),
+        "unmax" | "max" => {
+            let on = cmd == "max";
+            Ok(json!({"window": tl_json(&s.set_maximized(args.get(1).ok_or_else(usage)?, on)?)}))
+        }
         "act" => {
             // focus + type in ONE process so a virtual keyboard stays alive
             let click = args.iter().any(|a| a == "--click");
