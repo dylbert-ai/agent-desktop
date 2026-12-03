@@ -32,6 +32,12 @@ pub(crate) fn send_keysyms(
 ) -> Result<Delivery, AdapterError> {
     match backend()? {
         Backend::X11(_) => Err(AdapterError::not_supported("x11_keysym_input")),
+        Backend::Wayland if super::wlroots::active() => {
+            gate()?;
+            Ok(Delivery {
+                delivered_events: super::wlroots::send_keysyms(chunks)?,
+            })
+        }
         Backend::Wayland => keysym_send::send_chunks(chunks, gate, deadline),
     }
 }
@@ -54,6 +60,15 @@ pub(crate) fn mouse_event(
             Ok(with_event_count(
                 OperationReport::pointer_dispatched(event, false),
                 &delivery,
+            ))
+        }
+        Backend::Wayland if super::wlroots::active() => {
+            let sent = super::wlroots::mouse_event(event)?;
+            Ok(with_event_count(
+                OperationReport::pointer_dispatched(event, false),
+                &Delivery {
+                    delivered_events: sent,
+                },
             ))
         }
         Backend::Wayland => Err(keysym_send::pointer_refusal("mouse_event")),

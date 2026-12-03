@@ -71,6 +71,7 @@ name = "agent-desktop-linux"
 version = "1.4.0"
 dependencies = [
  "agent-desktop-core",
+ "agent-desktop-wlroots",
  "async-io",
  "futures-lite",
  "futures-util",

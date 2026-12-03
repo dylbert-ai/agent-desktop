@@ -17,6 +17,10 @@ pub(crate) fn send(
     gate: Gate<'_>,
     deadline: Deadline,
 ) -> Result<(), AdapterError> {
+    if crate::input::wlroots::active() {
+        gate()?;
+        return crate::input::wlroots::mouse_event(event).map(|_| ());
+    }
     let mut session = RemoteDesktop::open(deadline)?;
     run_pointer(&mut session, event, displays, gate, deadline)
 }

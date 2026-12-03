@@ -467,6 +467,28 @@ impl Session {
         Ok(codes.len())
     }
 
+    /// Send raw keysym press/release steps (the agent-desktop keysym path).
+    /// Returns the number of key events delivered.
+    pub fn send_keysyms(&mut self, steps: &[(u32, bool)]) -> Result<usize, WlrError> {
+        if steps.is_empty() {
+            return Ok(0);
+        }
+        let mut map = Keymap::new();
+        let codes: Vec<(u32, bool)> = steps.iter().map(|(sym, down)| (map.code(Sym::Raw(*sym)), *down)).collect();
+        if map.len() > 240 {
+            return Err(WlrError("too many distinct keysyms in one call".into()));
+        }
+        let kbd = self.keyboard(&map)?;
+        for (code, down) in &codes {
+            kbd.key(now_ms(), *code, u32::from(*down));
+            self.roundtrip()?;
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        kbd.destroy();
+        self.roundtrip()?;
+        Ok(codes.len())
+    }
+
     /// Press a combo such as `ctrl+shift+t`, `Return` or `alt+F4`.
     pub fn key(&mut self, spec: &str) -> Result<(), WlrError> {
         let combo = parse_combo(spec).map_err(WlrError)?;

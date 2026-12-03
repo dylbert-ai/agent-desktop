@@ -257,7 +257,7 @@ impl ObservationOps for LinuxAdapter {
 impl InputOps for LinuxAdapter {
     fn physical_pointer_refusal(&self) -> Option<AdapterError> {
         match crate::input::backend::backend() {
-            Ok(crate::input::backend::Backend::Wayland) => Some(
+            Ok(crate::input::backend::Backend::Wayland) if !crate::input::wlroots::active() => Some(
                 crate::input::wayland::keysym_send::pointer_refusal("physical pointer input"),
             ),
             _ => None,

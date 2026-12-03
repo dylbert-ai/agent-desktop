@@ -5,6 +5,7 @@
 pub enum Sym {
     Char(char),
     Named(&'static str),
+    Raw(u32),
 }
 
 impl Sym {
@@ -12,6 +13,7 @@ impl Sym {
         match self {
             Sym::Char(c) => format!("U{:04X}", *c as u32),
             Sym::Named(n) => (*n).to_string(),
+            Sym::Raw(v) => format!("0x{v:x}"),
         }
     }
 }
