@@ -66,7 +66,9 @@ pub(crate) fn capture_through(
     portal: PortalCapture<'_>,
 ) -> Result<ImageBuffer, AdapterError> {
     match (route, target) {
-        (Route::Wayland, ScreenshotTarget::ExactWindow(_)) => Err(wayland_window()),
+        (Route::Wayland, ScreenshotTarget::ExactWindow(_)) if !crate::input::wlroots::active() => {
+            Err(wayland_window())
+        }
         (Route::Wayland, target) => portal(&target, consent_deadline(deadline)?),
         (Route::X11(_), ScreenshotTarget::ExactWindow(window)) => {
             window::capture(env, &window, false, deadline)

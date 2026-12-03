@@ -50,6 +50,16 @@ pub(crate) fn click_steps(
     ensure_headed_click_policy(policy)?;
     ensure_budget(deadline)?;
     if world.backend()? == Backend::Wayland {
+        if crate::input::wlroots::active() {
+            let at = wlroots_point(world, element, spec.verified.as_ref(), deadline)?;
+            crate::input::wlroots::mouse_event(&MouseEvent {
+                point: at,
+                button: spec.button,
+                kind: MouseEventKind::Click { count: spec.count },
+                modifiers: Vec::new(),
+            })?;
+            return Ok(vec![wlroots_step("wlroots.virtual_pointer.click")]);
+        }
         return Err(world.pointer_refusal("click"));
     }
     let at = aim_point(world, element, spec.verified.as_ref(), deadline)?;
@@ -88,6 +98,17 @@ pub(crate) fn scroll_steps(
     ensure_headed_click_policy(policy)?;
     ensure_budget(deadline)?;
     if world.backend()? == Backend::Wayland {
+        if crate::input::wlroots::active() {
+            let at = wlroots_point(world, element, None, deadline)?;
+            // Wayland axis steps are positive downward; wheel_deltas is the opposite.
+            crate::input::wlroots::mouse_event(&MouseEvent {
+                point: at,
+                button: MouseButton::Left,
+                kind: MouseEventKind::Wheel { delta_x: -deltas.0 * 15.0, delta_y: -deltas.1 * 15.0 },
+                modifiers: Vec::new(),
+            })?;
+            return Ok(vec![wlroots_step("wlroots.virtual_pointer.scroll")]);
+        }
         return Err(world.pointer_refusal("scroll"));
     }
     let at = aim_point(world, element, None, deadline)?;
@@ -100,6 +121,34 @@ pub(crate) fn scroll_steps(
             .with_mechanism(StepMechanism::PhysicalSynthetic)
             .with_verified(false),
     ])
+}
+
+/// The element centre in layout coordinates: AT-SPI reports it relative to
+/// its window on Wayland, so the focused compositor window's origin is added.
+fn wlroots_point(
+    world: &impl PhysicalWorld,
+    element: &AtspiElement,
+    verified: Option<&Point>,
+    deadline: Deadline,
+) -> Result<Point, AdapterError> {
+    let local = aim_point(world, element, verified, deadline)?;
+    if verified.is_some() {
+        return Ok(local);
+    }
+    let (ox, oy) = crate::system::wlroots_support::activated_origin().map_err(|m| {
+        AdapterError::new(ErrorCode::ActionFailed, m)
+            .with_details(json!({"check": "geometry", "physical_delivery_started": false}))
+            .with_disposition(DeliverySemantics::not_delivered())
+    })?;
+    let point = Point { x: local.x + ox, y: local.y + oy };
+    point.validate()?;
+    Ok(point)
+}
+
+fn wlroots_step(label: &'static str) -> ActionStep {
+    ActionStep::succeeded(label)
+        .with_mechanism(StepMechanism::PhysicalSynthetic)
+        .with_verified(false)
 }
 
 pub(crate) fn send_bursts(

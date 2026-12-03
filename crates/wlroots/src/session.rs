@@ -522,7 +522,7 @@ impl Session {
         self.layout_extent().ok().map(|e| (e.2, e.3))
     }
 
-    fn layout_extent(&self) -> Result<(i32, i32, i32, i32), WlrError> {
+    pub fn layout_extent(&self) -> Result<(i32, i32, i32, i32), WlrError> {
         let outs: Vec<&OutInfo> = self.state.outputs.iter().filter(|o| o.w > 0 && o.h > 0).collect();
         if outs.is_empty() {
             return Err(WlrError("no output geometry (compositor lacks zxdg_output_manager_v1)".into()));

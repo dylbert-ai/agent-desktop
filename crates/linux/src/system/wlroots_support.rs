@@ -106,6 +106,30 @@ pub(crate) fn resolve_extra(win: &WindowInfo) -> Result<WindowInfo, AdapterError
     Ok(out)
 }
 
+/// Layout origin of the activated compositor window. The foreign-toplevel
+/// protocol gives no geometry, so only a fullscreen window (origin 0,0) or a
+/// maximized one (origin 0,0 plus AD_WLR_TOP_OFFSET, default 0, for a bar's
+/// exclusive zone) can be placed; anything else is refused.
+pub(crate) fn activated_origin() -> Result<(f64, f64), String> {
+    let mut session = Session::connect().map_err(|e| e.to_string())?;
+    let tops = session.toplevels().map_err(|e| e.to_string())?;
+    let top = tops.iter().find(|t| t.activated && !t.closed).ok_or("no compositor window is activated")?;
+    origin_of(top, std::env::var("AD_WLR_TOP_OFFSET").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0))
+}
+
+pub(crate) fn origin_of(top: &Toplevel, top_offset: f64) -> Result<(f64, f64), String> {
+    if top.fullscreen {
+        Ok((0.0, 0.0))
+    } else if top.maximized {
+        Ok((0.0, top_offset))
+    } else {
+        Err(format!(
+            "the compositor does not report where '{}' sits (it is neither maximized nor fullscreen), so an element position cannot be mapped to the screen; maximize it or use mouse-click with coordinates",
+            top.title
+        ))
+    }
+}
+
 fn failure(message: String, started: bool) -> AdapterError {
     AdapterError::new(ErrorCode::ActionNotSupported, message)
         .with_details(json!({"cause": "wlroots_session", "physical_delivery_started": started}))
@@ -145,6 +169,17 @@ fn png_size(data: &[u8]) -> Option<(u32, u32)> {
 /// Captures the screen with grim, which speaks wlr-screencopy.
 pub(crate) fn capture(target: &ScreenshotTarget, _deadline: Deadline) -> Result<ImageBuffer, AdapterError> {
     let mut command = Command::new("grim");
+    if let ScreenshotTarget::ExactWindow(window) = target {
+        let mut session = Session::connect().map_err(|e| failure(e.to_string(), false))?;
+        let tops = session.toplevels().map_err(|e| failure(e.to_string(), false))?;
+        let i = match_toplevel(window, &tops).map_err(|m| failure(m, false))?;
+        let top = tops.iter().find(|t| t.index == i).ok_or_else(|| failure("window vanished".into(), false))?;
+        let offset = std::env::var("AD_WLR_TOP_OFFSET").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let (ox, oy) = origin_of(top, offset).map_err(|m| failure(m, false))?;
+        let (x0, y0, w, h) = session.layout_extent().map_err(|e| failure(e.to_string(), false))?;
+        let (x, y) = (x0 + ox as i32, y0 + oy as i32);
+        command.arg("-g").arg(format!("{x},{y} {}x{}", w - ox as i32, h - oy as i32));
+    }
     let index = match target {
         ScreenshotTarget::Screen(i) | ScreenshotTarget::Display { index: i, .. } => Some(*i),
         _ => None,
@@ -235,6 +270,16 @@ mod tests {
         assert_eq!(ex[0].app, "foot");
         let q = WindowFilter { focused_only: false, app: Some("foot".into()) };
         assert_eq!(extras_from(&[], &q, &tops).len(), 1);
+    }
+
+    #[test]
+    fn origin_needs_maximized_or_fullscreen() {
+        let mut t = top(0, "foot", "~");
+        assert!(origin_of(&t, 0.0).is_err());
+        t.maximized = true;
+        assert_eq!(origin_of(&t, 26.0), Ok((0.0, 26.0)));
+        t.fullscreen = true;
+        assert_eq!(origin_of(&t, 26.0), Ok((0.0, 0.0)));
     }
 
     #[test]
