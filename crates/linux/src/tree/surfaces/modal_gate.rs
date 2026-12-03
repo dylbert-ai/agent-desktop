@@ -80,7 +80,7 @@ pub(crate) fn ensure_unblocked(
         let holds_frame = contains(&walk.root, frame);
         found_frame |= holds_frame;
         if let Some(dialog) = blocker(&walk.root, &protected)? {
-            return Err(blocked(reader, &dialog));
+            return Err(blocked(reader, &dialog).with_platform_detail(format!("modal={}{} target={}{} frame={}{} window_is_frame={}", dialog.bus_name(), dialog.path(), target.bus_name(), target.path(), frame.bus_name(), frame.path(), holds_frame)));
         }
         if holds_frame && shows_modal(&walk.root).is_ok_and(|modal| modal) {
             return Ok(());
