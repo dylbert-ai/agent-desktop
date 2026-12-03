@@ -8,7 +8,7 @@ fn tl_json(t: &Toplevel) -> Value {
 }
 
 fn usage() -> WlrError {
-    WlrError("usage: agent-desktop-wlr <probe|list|focus Q|close Q|type TEXT|key COMBO|click X Y [left|right|middle] [--double]|move X Y|scroll N|screenshot PATH [X,Y WxH]>".into())
+    WlrError("usage: agent-desktop-wlr <probe|testwin [MS]|diag [MS]|list|focus Q|close Q|type TEXT|key COMBO|click X Y [left|right|middle] [--double]|move X Y|scroll N|screenshot PATH [X,Y WxH]>".into())
 }
 
 fn num(s: Option<&String>) -> Result<i32, WlrError> {
@@ -28,6 +28,10 @@ fn run(args: &[String]) -> Result<Value, WlrError> {
             return Err(WlrError(format!("grim failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
         }
         return Ok(json!({"path": path}));
+    }
+    if cmd == "testwin" {
+        let ms = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(20000);
+        return agent_desktop_wlroots::testwin::run(ms).map(|v| json!({"summary": v}));
     }
     let mut s = Session::connect()?;
     match cmd.as_str() {

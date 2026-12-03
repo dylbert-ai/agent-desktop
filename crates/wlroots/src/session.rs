@@ -223,7 +223,9 @@ impl Session {
         Ok(self.state.toplevels.iter().filter(|t| !t.info.closed).map(|t| t.info.clone()).collect())
     }
 
-    /// Match by exact index, then app_id equality, then case-insensitive title or app_id substring.
+    /// Match by exact index, then app_id equality, then a case-insensitive
+    /// substring of title or app_id. Punctuation is ignored, so "gnome-terminal"
+    /// matches "org.gnome.Terminal".
     fn find(&mut self, query: &str) -> Result<usize, WlrError> {
         let list = self.toplevels()?;
         if let Ok(i) = query.parse::<usize>() {
@@ -231,18 +233,20 @@ impl Session {
                 return Ok(t.index);
             }
         }
-        let q = query.to_lowercase();
-        let hits: Vec<&Toplevel> = {
-            let exact: Vec<&Toplevel> = list.iter().filter(|t| t.app_id.to_lowercase() == q).collect();
-            if exact.is_empty() {
-                list.iter().filter(|t| t.title.to_lowercase().contains(&q) || t.app_id.to_lowercase().contains(&q)).collect()
-            } else {
-                exact
-            }
+        let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+        let q = norm(query);
+        let exact: Vec<&Toplevel> = list.iter().filter(|t| norm(&t.app_id) == q).collect();
+        let hits: Vec<&Toplevel> = if exact.is_empty() {
+            list.iter().filter(|t| norm(&t.title).contains(&q) || norm(&t.app_id).contains(&q)).collect()
+        } else {
+            exact
         };
         match hits.as_slice() {
             [one] => Ok(one.index),
-            [] => Err(WlrError(format!("no window matches '{query}'"))),
+            [] => Err(WlrError(format!(
+                "no window matches '{query}'; open windows: {}",
+                list.iter().map(|t| format!("{}:{}:{}", t.index, t.app_id, t.title)).collect::<Vec<_>>().join(" | ")
+            ))),
             many => Err(WlrError(format!(
                 "'{query}' matches {} windows ({}); use the index",
                 many.len(),
@@ -256,9 +260,18 @@ impl Session {
         let h = self.state.toplevels[i].handle.clone();
         h.unset_minimized();
         h.activate(&self.seat);
-        self.roundtrip()?;
-        self.roundtrip()?;
-        Ok(self.state.toplevels[i].info.clone())
+        for _ in 0..20 {
+            self.roundtrip()?;
+            if self.state.toplevels[i].info.activated {
+                return Ok(self.state.toplevels[i].info.clone());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let info = self.state.toplevels[i].info.clone();
+        Err(WlrError(format!(
+            "activate sent but window {}:{} did not report activated within 1s (the compositor may refuse focus requests)",
+            info.index, info.app_id
+        )))
     }
 
     pub fn close_window(&mut self, query: &str) -> Result<Toplevel, WlrError> {

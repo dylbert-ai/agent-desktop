@@ -7,5 +7,6 @@
 
 pub mod keymap;
 mod session;
+pub mod testwin;
 
 pub use session::{Session, Toplevel, WlrError};
