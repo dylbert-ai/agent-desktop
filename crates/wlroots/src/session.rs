@@ -337,7 +337,7 @@ impl Session {
         if ok {
             return Ok(self.state.toplevels[i].info.clone());
         }
-        Err(WlrError(format!("window never reported activated; something holds exclusive input: close any open launcher/overview overlay (tap outside it) or unlock the screen, and check `power`. A layer-shell overlay with exclusive keyboard focus makes every window refuse focus. {}", log.join(" ; "))))
+        Err(WlrError(format!("window never reported activated; something holds exclusive input: close any open launcher/overview overlay (try `key Escape` first, then tap outside it) or unlock the screen, and check `power`. A layer-shell overlay with exclusive keyboard focus makes every window refuse focus. {}", log.join(" ; "))))
     }
     fn wait_active(&mut self, i: usize, polls: u32) -> Result<bool, WlrError> {
         for _ in 0..polls {
