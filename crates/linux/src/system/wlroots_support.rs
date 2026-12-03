@@ -11,6 +11,21 @@ use agent_desktop_core::{
 use agent_desktop_wlroots::{Session, Toplevel};
 use serde_json::json;
 
+/// Whether an accessibility app name and a compositor app id name one app.
+/// `gnome-terminal-server` and `org.gnome.Terminal` share only the id's last
+/// dotted segment, so that counts too.
+fn same_app(app: &str, app_id: &str) -> bool {
+    let (a, id) = (norm(app), norm(app_id));
+    if a.is_empty() || id.is_empty() {
+        return false;
+    }
+    if id.contains(&a) || a.contains(&id) {
+        return true;
+    }
+    let last = norm(app_id.rsplit('.').next().unwrap_or(""));
+    last.len() >= 4 && a.contains(&last)
+}
+
 fn norm(text: &str) -> String {
     text.chars()
         .filter(|c| c.is_alphanumeric())
@@ -26,11 +41,10 @@ pub(crate) fn match_toplevel(window: &WindowInfo, tops: &[Toplevel]) -> Result<u
         .copied()
         .filter(|t| !window.title.is_empty() && t.title == window.title)
         .collect();
-    let app = norm(&window.app);
     let narrow = |set: Vec<&Toplevel>| -> Vec<usize> {
         let with_app: Vec<usize> = set
             .iter()
-            .filter(|t| !app.is_empty() && (norm(&t.app_id).contains(&app) || app.contains(&norm(&t.app_id))))
+            .filter(|t| same_app(&window.app, &t.app_id))
             .map(|t| t.index)
             .collect();
         if with_app.is_empty() {
@@ -43,7 +57,7 @@ pub(crate) fn match_toplevel(window: &WindowInfo, tops: &[Toplevel]) -> Result<u
         let by_app: Vec<&Toplevel> = live
             .iter()
             .copied()
-            .filter(|t| !app.is_empty() && norm(&t.app_id).contains(&app))
+            .filter(|t| same_app(&window.app, &t.app_id))
             .collect();
         by_app.iter().map(|t| t.index).collect()
     } else {
@@ -106,15 +120,23 @@ pub(crate) fn resolve_extra(win: &WindowInfo) -> Result<WindowInfo, AdapterError
     Ok(out)
 }
 
+/// Space the top bar reserves above a maximized window. Not discoverable
+/// through foreign-toplevel; AD_WLR_TOP_OFFSET overrides the default of 26,
+/// which is the quickshell bar on Dylan's tablet (1024x768 layout, maximized
+/// windows report 1024x742).
+fn top_offset() -> f64 {
+    std::env::var("AD_WLR_TOP_OFFSET").ok().and_then(|v| v.parse().ok()).unwrap_or(26.0)
+}
+
 /// Layout origin of the activated compositor window. The foreign-toplevel
 /// protocol gives no geometry, so only a fullscreen window (origin 0,0) or a
-/// maximized one (origin 0,0 plus AD_WLR_TOP_OFFSET, default 0, for a bar's
+/// maximized one (origin 0,0 plus the top bar offset, see top_offset, for a bar's
 /// exclusive zone) can be placed; anything else is refused.
 pub(crate) fn activated_origin() -> Result<(f64, f64), String> {
     let mut session = Session::connect().map_err(|e| e.to_string())?;
     let tops = session.toplevels().map_err(|e| e.to_string())?;
     let top = tops.iter().find(|t| t.activated && !t.closed).ok_or("no compositor window is activated")?;
-    origin_of(top, std::env::var("AD_WLR_TOP_OFFSET").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0))
+    origin_of(top, top_offset())
 }
 
 pub(crate) fn origin_of(top: &Toplevel, top_offset: f64) -> Result<(f64, f64), String> {
@@ -174,7 +196,7 @@ pub(crate) fn capture(target: &ScreenshotTarget, _deadline: Deadline) -> Result<
         let tops = session.toplevels().map_err(|e| failure(e.to_string(), false))?;
         let i = match_toplevel(window, &tops).map_err(|m| failure(m, false))?;
         let top = tops.iter().find(|t| t.index == i).ok_or_else(|| failure("window vanished".into(), false))?;
-        let offset = std::env::var("AD_WLR_TOP_OFFSET").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let offset = top_offset();
         let (ox, oy) = origin_of(top, offset).map_err(|m| failure(m, false))?;
         let (x0, y0, w, h) = session.layout_extent().map_err(|e| failure(e.to_string(), false))?;
         let (x, y) = (x0 + ox as i32, y0 + oy as i32);
