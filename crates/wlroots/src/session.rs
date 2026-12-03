@@ -1,0 +1,427 @@
+use std::fmt;
+use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+
+use wayland_client::globals::{registry_queue_init, GlobalListContents};
+use wayland_client::protocol::{wl_output, wl_registry, wl_seat};
+use wayland_client::{event_created_child, Connection, Dispatch, EventQueue, QueueHandle};
+use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1, zwp_virtual_keyboard_v1,
+};
+use wayland_protocols_wlr::foreign_toplevel::v1::client::{
+    zwlr_foreign_toplevel_handle_v1 as handle, zwlr_foreign_toplevel_manager_v1 as manager,
+};
+use wayland_protocols_wlr::virtual_pointer::v1::client::{
+    zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1,
+};
+
+use crate::keymap::{parse_combo, Keymap, Sym};
+
+#[derive(Debug)]
+pub struct WlrError(pub String);
+
+impl fmt::Display for WlrError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for WlrError {}
+
+fn err<E: fmt::Display>(what: &str) -> impl FnOnce(E) -> WlrError + '_ {
+    move |e| WlrError(format!("{what}: {e}"))
+}
+
+#[derive(Clone, Debug)]
+pub struct Toplevel {
+    pub index: usize,
+    pub title: String,
+    pub app_id: String,
+    pub activated: bool,
+    pub minimized: bool,
+    pub maximized: bool,
+    pub fullscreen: bool,
+    pub closed: bool,
+}
+
+struct Tl {
+    handle: handle::ZwlrForeignToplevelHandleV1,
+    pub info: Toplevel,
+    pending: Toplevel,
+}
+
+#[derive(Default)]
+struct OutInfo {
+    wl: Option<wl_output::WlOutput>,
+    name: String,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+#[derive(Default)]
+struct State {
+    toplevels: Vec<Tl>,
+    outputs: Vec<OutInfo>,
+    out_ids: Vec<(u32, usize)>,
+}
+
+pub struct Session {
+    conn: Connection,
+    queue: EventQueue<State>,
+    qh: QueueHandle<State>,
+    state: State,
+    seat: wl_seat::WlSeat,
+    toplevel_mgr: Option<manager::ZwlrForeignToplevelManagerV1>,
+    kbd_mgr: Option<zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1>,
+    ptr_mgr: Option<zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1>,
+    pointer: Option<zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1>,
+    globals: Vec<(String, u32)>,
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+    fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+}
+impl Dispatch<wl_seat::WlSeat, ()> for State {
+    fn event(_: &mut Self, _: &wl_seat::WlSeat, _: wl_seat::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+impl Dispatch<zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, ()> for State {
+    fn event(_: &mut Self, _: &zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, _: zwp_virtual_keyboard_manager_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+impl Dispatch<zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1, ()> for State {
+    fn event(_: &mut Self, _: &zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1, _: zwp_virtual_keyboard_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+impl Dispatch<zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, ()> for State {
+    fn event(_: &mut Self, _: &zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, _: zwlr_virtual_pointer_manager_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+impl Dispatch<zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1, ()> for State {
+    fn event(_: &mut Self, _: &zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1, _: zwlr_virtual_pointer_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+impl Dispatch<zxdg_output_manager_v1::ZxdgOutputManagerV1, ()> for State {
+    fn event(_: &mut Self, _: &zxdg_output_manager_v1::ZxdgOutputManagerV1, _: zxdg_output_manager_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+impl Dispatch<wl_output::WlOutput, ()> for State {
+    fn event(_: &mut Self, _: &wl_output::WlOutput, _: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+}
+impl Dispatch<zxdg_output_v1::ZxdgOutputV1, usize> for State {
+    fn event(state: &mut Self, _: &zxdg_output_v1::ZxdgOutputV1, event: zxdg_output_v1::Event, idx: &usize, _: &Connection, _: &QueueHandle<Self>) {
+        let Some(out) = state.outputs.get_mut(*idx) else { return };
+        match event {
+            zxdg_output_v1::Event::LogicalPosition { x, y } => {
+                out.x = x;
+                out.y = y;
+            }
+            zxdg_output_v1::Event::LogicalSize { width, height } => {
+                out.w = width;
+                out.h = height;
+            }
+            zxdg_output_v1::Event::Name { name } => out.name = name,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<manager::ZwlrForeignToplevelManagerV1, ()> for State {
+    fn event(state: &mut Self, _: &manager::ZwlrForeignToplevelManagerV1, event: manager::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let manager::Event::Toplevel { toplevel } = event {
+            let info = Toplevel {
+                index: state.toplevels.len(),
+                title: String::new(),
+                app_id: String::new(),
+                activated: false,
+                minimized: false,
+                maximized: false,
+                fullscreen: false,
+                closed: false,
+            };
+            state.toplevels.push(Tl { handle: toplevel, pending: info.clone(), info });
+        }
+    }
+    event_created_child!(State, manager::ZwlrForeignToplevelManagerV1, [
+        manager::EVT_TOPLEVEL_OPCODE => (handle::ZwlrForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<handle::ZwlrForeignToplevelHandleV1, ()> for State {
+    fn event(state: &mut Self, proxy: &handle::ZwlrForeignToplevelHandleV1, event: handle::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        let Some(tl) = state.toplevels.iter_mut().find(|t| t.handle == *proxy) else { return };
+        match event {
+            handle::Event::Title { title } => tl.pending.title = title,
+            handle::Event::AppId { app_id } => tl.pending.app_id = app_id,
+            handle::Event::State { state: bytes } => {
+                let vals: Vec<u32> = bytes.chunks_exact(4).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect();
+                tl.pending.maximized = vals.contains(&0);
+                tl.pending.minimized = vals.contains(&1);
+                tl.pending.activated = vals.contains(&2);
+                tl.pending.fullscreen = vals.contains(&3);
+            }
+            handle::Event::Done => tl.info = tl.pending.clone(),
+            handle::Event::Closed => {
+                tl.pending.closed = true;
+                tl.info.closed = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn now_ms() -> u32 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: ts is a valid out pointer for the duration of the call.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    (ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000) as u32
+}
+
+impl Session {
+    pub fn connect() -> Result<Self, WlrError> {
+        let conn = Connection::connect_to_env().map_err(err("cannot connect to the Wayland display (is WAYLAND_DISPLAY set?)"))?;
+        let (list, mut queue) = registry_queue_init::<State>(&conn).map_err(err("registry"))?;
+        let qh = queue.handle();
+        let mut state = State::default();
+        let globals: Vec<(String, u32)> = list.contents().with_list(|l| l.iter().map(|g| (g.interface.clone(), g.version)).collect());
+        let seat: wl_seat::WlSeat = list.bind(&qh, 1..=7, ()).map_err(err("wl_seat missing"))?;
+        let toplevel_mgr = list.bind::<manager::ZwlrForeignToplevelManagerV1, _, _>(&qh, 1..=3, ()).ok();
+        let kbd_mgr = list.bind::<zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, _, _>(&qh, 1..=1, ()).ok();
+        let ptr_mgr = list.bind::<zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, _, _>(&qh, 1..=2, ()).ok();
+        let xdg_mgr = list.bind::<zxdg_output_manager_v1::ZxdgOutputManagerV1, _, _>(&qh, 1..=3, ()).ok();
+        if let Some(xdg) = &xdg_mgr {
+            let outs: Vec<(u32, u32)> = list
+                .contents()
+                .with_list(|l| l.iter().filter(|g| g.interface == "wl_output").map(|g| (g.name, g.version)).collect());
+            for (name, version) in outs {
+                let wl: wl_output::WlOutput = list.registry().bind(name, version.min(4), &qh, ());
+                let idx = state.outputs.len();
+                state.outputs.push(OutInfo { wl: Some(wl.clone()), ..Default::default() });
+                state.out_ids.push((name, idx));
+                xdg.get_xdg_output(&wl, &qh, idx);
+            }
+        }
+        queue.roundtrip(&mut state).map_err(err("roundtrip"))?;
+        queue.roundtrip(&mut state).map_err(err("roundtrip"))?;
+        Ok(Self { conn, queue, qh, state, seat, toplevel_mgr, kbd_mgr, ptr_mgr, pointer: None, globals })
+    }
+
+    /// Interface names and versions the compositor advertises.
+    pub fn globals(&self) -> &[(String, u32)] {
+        &self.globals
+    }
+
+    pub fn outputs(&self) -> Vec<(String, i32, i32, i32, i32)> {
+        self.state.outputs.iter().map(|o| (o.name.clone(), o.x, o.y, o.w, o.h)).collect()
+    }
+
+    fn roundtrip(&mut self) -> Result<(), WlrError> {
+        self.queue.roundtrip(&mut self.state).map(|_| ()).map_err(err("roundtrip"))
+    }
+
+    pub fn toplevels(&mut self) -> Result<Vec<Toplevel>, WlrError> {
+        if self.toplevel_mgr.is_none() {
+            return Err(WlrError("compositor has no zwlr_foreign_toplevel_manager_v1".into()));
+        }
+        self.roundtrip()?;
+        Ok(self.state.toplevels.iter().filter(|t| !t.info.closed).map(|t| t.info.clone()).collect())
+    }
+
+    /// Match by exact index, then app_id equality, then case-insensitive title or app_id substring.
+    fn find(&mut self, query: &str) -> Result<usize, WlrError> {
+        let list = self.toplevels()?;
+        if let Ok(i) = query.parse::<usize>() {
+            if let Some(t) = list.iter().find(|t| t.index == i) {
+                return Ok(t.index);
+            }
+        }
+        let q = query.to_lowercase();
+        let hits: Vec<&Toplevel> = {
+            let exact: Vec<&Toplevel> = list.iter().filter(|t| t.app_id.to_lowercase() == q).collect();
+            if exact.is_empty() {
+                list.iter().filter(|t| t.title.to_lowercase().contains(&q) || t.app_id.to_lowercase().contains(&q)).collect()
+            } else {
+                exact
+            }
+        };
+        match hits.as_slice() {
+            [one] => Ok(one.index),
+            [] => Err(WlrError(format!("no window matches '{query}'"))),
+            many => Err(WlrError(format!(
+                "'{query}' matches {} windows ({}); use the index",
+                many.len(),
+                many.iter().map(|t| format!("{}:{}", t.index, t.app_id)).collect::<Vec<_>>().join(", ")
+            ))),
+        }
+    }
+
+    pub fn focus(&mut self, query: &str) -> Result<Toplevel, WlrError> {
+        let i = self.find(query)?;
+        let h = self.state.toplevels[i].handle.clone();
+        h.unset_minimized();
+        h.activate(&self.seat);
+        self.roundtrip()?;
+        self.roundtrip()?;
+        Ok(self.state.toplevels[i].info.clone())
+    }
+
+    pub fn close_window(&mut self, query: &str) -> Result<Toplevel, WlrError> {
+        let i = self.find(query)?;
+        let info = self.state.toplevels[i].info.clone();
+        self.state.toplevels[i].handle.close();
+        self.roundtrip()?;
+        Ok(info)
+    }
+
+    fn keyboard(&mut self, map: &Keymap) -> Result<zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1, WlrError> {
+        let mgr = self.kbd_mgr.as_ref().ok_or_else(|| WlrError("compositor has no zwp_virtual_keyboard_manager_v1".into()))?;
+        let kbd = mgr.create_virtual_keyboard(&self.seat, &self.qh, ());
+        let text = map.to_xkb_text();
+        let bytes = text.as_bytes();
+        let size = bytes.len() as u32 + 1;
+        // SAFETY: memfd_create returns a fresh fd that we own on success.
+        let raw = unsafe { libc::memfd_create(c"agent-desktop-keymap".as_ptr(), libc::MFD_CLOEXEC) };
+        if raw < 0 {
+            return Err(WlrError("memfd_create failed".into()));
+        }
+        // SAFETY: raw is a valid, owned fd.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let mut data = bytes.to_vec();
+        data.push(0);
+        // SAFETY: data and fd outlive the call; length matches the buffer.
+        let n = unsafe { libc::write(raw, data.as_ptr().cast(), data.len()) };
+        if n < 0 || n as usize != data.len() {
+            return Err(WlrError("keymap write failed".into()));
+        }
+        kbd.keymap(1, fd.as_fd(), size);
+        self.roundtrip()?;
+        Ok(kbd)
+    }
+
+    /// Type text into the focused window with a per-call keymap.
+    pub fn type_text(&mut self, text: &str, delay_ms: u64) -> Result<usize, WlrError> {
+        let mut map = Keymap::new();
+        let codes: Vec<u32> = text.chars().map(|c| map.code(Sym::Char(c))).collect();
+        if codes.is_empty() {
+            return Ok(0);
+        }
+        if map.len() > 240 {
+            return Err(WlrError("too many distinct characters in one call".into()));
+        }
+        let kbd = self.keyboard(&map)?;
+        for code in &codes {
+            kbd.key(now_ms(), *code, 1);
+            self.roundtrip()?;
+            kbd.key(now_ms(), *code, 0);
+            self.roundtrip()?;
+            if delay_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+        }
+        kbd.destroy();
+        self.roundtrip()?;
+        Ok(codes.len())
+    }
+
+    /// Press a combo such as `ctrl+shift+t`, `Return` or `alt+F4`.
+    pub fn key(&mut self, spec: &str) -> Result<(), WlrError> {
+        let combo = parse_combo(spec).map_err(WlrError)?;
+        let mut map = Keymap::new();
+        let mods: Vec<u32> = combo.modifiers.iter().map(|m| map.code(Sym::Named(m))).collect();
+        let key = map.code(combo.key);
+        let kbd = self.keyboard(&map)?;
+        let mut mask = 0u32;
+        for name in &combo.modifiers {
+            mask |= crate::keymap::modifier_mask(name);
+        }
+        for m in &mods {
+            kbd.key(now_ms(), *m, 1);
+        }
+        kbd.modifiers(mask, 0, 0, 0);
+        self.roundtrip()?;
+        kbd.key(now_ms(), key, 1);
+        self.roundtrip()?;
+        kbd.key(now_ms(), key, 0);
+        for m in mods.iter().rev() {
+            kbd.key(now_ms(), *m, 0);
+        }
+        kbd.modifiers(0, 0, 0, 0);
+        self.roundtrip()?;
+        kbd.destroy();
+        self.roundtrip()
+    }
+
+    fn layout_extent(&self) -> Result<(i32, i32, i32, i32), WlrError> {
+        let outs: Vec<&OutInfo> = self.state.outputs.iter().filter(|o| o.w > 0 && o.h > 0).collect();
+        if outs.is_empty() {
+            return Err(WlrError("no output geometry (compositor lacks zxdg_output_manager_v1)".into()));
+        }
+        let x0 = outs.iter().map(|o| o.x).min().unwrap_or(0);
+        let y0 = outs.iter().map(|o| o.y).min().unwrap_or(0);
+        let x1 = outs.iter().map(|o| o.x + o.w).max().unwrap_or(0);
+        let y1 = outs.iter().map(|o| o.y + o.h).max().unwrap_or(0);
+        Ok((x0, y0, x1 - x0, y1 - y0))
+    }
+
+    fn pointer(&mut self) -> Result<zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1, WlrError> {
+        if let Some(p) = &self.pointer {
+            return Ok(p.clone());
+        }
+        let mgr = self.ptr_mgr.as_ref().ok_or_else(|| WlrError("compositor has no zwlr_virtual_pointer_manager_v1".into()))?;
+        let p = mgr.create_virtual_pointer(Some(&self.seat), &self.qh, ());
+        self.pointer = Some(p.clone());
+        Ok(p)
+    }
+
+    /// Move to global layout coordinates (logical pixels).
+    pub fn move_to(&mut self, x: i32, y: i32) -> Result<(), WlrError> {
+        let (x0, y0, w, h) = self.layout_extent()?;
+        let p = self.pointer()?;
+        let ax = (x - x0).clamp(0, w - 1) as u32;
+        let ay = (y - y0).clamp(0, h - 1) as u32;
+        p.motion_absolute(now_ms(), ax, ay, w as u32, h as u32);
+        p.frame();
+        self.roundtrip()
+    }
+
+    /// Click at global coordinates. `button`: left, right, middle. `count`: 1 or 2.
+    pub fn click(&mut self, x: i32, y: i32, button: &str, count: u32) -> Result<(), WlrError> {
+        let code: u32 = match button {
+            "left" => 0x110,
+            "right" => 0x111,
+            "middle" => 0x112,
+            other => return Err(WlrError(format!("unknown button {other}"))),
+        };
+        self.move_to(x, y)?;
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let p = self.pointer()?;
+        for _ in 0..count.max(1) {
+            p.button(now_ms(), code, wayland_client::protocol::wl_pointer::ButtonState::Pressed);
+            p.frame();
+            self.roundtrip()?;
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            p.button(now_ms(), code, wayland_client::protocol::wl_pointer::ButtonState::Released);
+            p.frame();
+            self.roundtrip()?;
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        Ok(())
+    }
+
+    /// Vertical wheel scroll in 15-unit steps; positive scrolls down.
+    pub fn scroll(&mut self, steps: i32) -> Result<(), WlrError> {
+        let p = self.pointer()?;
+        p.axis_discrete(now_ms(), wayland_client::protocol::wl_pointer::Axis::VerticalScroll, f64::from(steps) * 15.0, steps);
+        p.frame();
+        self.roundtrip()
+    }
+
+    /// Create the virtual pointer and keep it alive for `ms` (diagnostics).
+    pub fn hold_pointer(&mut self, ms: u64) -> Result<(), WlrError> {
+        self.pointer()?;
+        self.roundtrip()?;
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        Ok(())
+    }
+
+    pub fn display_name(&self) -> String {
+        self.conn.backend().display_id().protocol_id().to_string()
+    }
+}
+
