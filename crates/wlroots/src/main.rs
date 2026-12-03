@@ -8,7 +8,7 @@ fn tl_json(t: &Toplevel) -> Value {
 }
 
 fn usage() -> WlrError {
-    WlrError("usage: agent-desktop-wlr <probe|testwin [MS]|act Q TEXT [--click]|diag Q [--click]|list|focus Q [--click]|close Q|type TEXT|key COMBO|click X Y [left|right|middle] [--double]|move X Y|scroll N|screenshot PATH [X,Y WxH]>".into())
+    WlrError("usage: agent-desktop-wlr <probe|testwin [MS]|act Q TEXT [--click]|diag Q [--click]|utype TEXT|ukey COMBO|uclick X Y|globals|list|focus Q [--click]|close Q|type TEXT|key COMBO|click X Y [left|right|middle] [--double]|move X Y|scroll N|screenshot PATH [X,Y WxH]>".into())
 }
 
 fn num(s: Option<&String>) -> Result<i32, WlrError> {
@@ -33,6 +33,22 @@ fn run(args: &[String]) -> Result<Value, WlrError> {
         let ms = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(20000);
         return agent_desktop_wlroots::testwin::run(ms).map(|v| json!({"summary": v}));
     }
+    if cmd.starts_with('u') && ["utype", "ukey", "uclick"].contains(&cmd.as_str()) {
+        // size from the compositor when reachable, else 1024x768
+        let (w, h) = Session::connect().ok().and_then(|s| s.layout_size()).unwrap_or((1024, 768));
+        let mut u = agent_desktop_wlroots::uinput::Uinput::open(w, h)?;
+        return match cmd.as_str() {
+            "utype" => Ok(json!({"typed": u.type_text(args.get(1).ok_or_else(usage)?)?})),
+            "ukey" => {
+                u.press(args.get(1).ok_or_else(usage)?)?;
+                Ok(json!({"pressed": args[1]}))
+            }
+            _ => {
+                u.click(num(args.get(1))?, num(args.get(2))?, args.get(3).map(String::as_str).unwrap_or("left"))?;
+                Ok(json!({"clicked": [args[1], args[2]]}))
+            }
+        };
+    }
     let mut s = Session::connect()?;
     match cmd.as_str() {
         "probe" => {
@@ -44,6 +60,7 @@ fn run(args: &[String]) -> Result<Value, WlrError> {
             let outs: Vec<Value> = s.outputs().iter().map(|o| json!({"name": o.0, "x": o.1, "y": o.2, "w": o.3, "h": o.4})).collect();
             Ok(json!({"protocols": have, "outputs": outs}))
         }
+        "globals" => Ok(json!({"globals": s.globals().iter().map(|g| format!("{} v{}", g.0, g.1)).collect::<Vec<_>>()})),
         "list" => Ok(json!({"windows": s.toplevels()?.iter().map(tl_json).collect::<Vec<_>>()})),
         "focus" => Ok(json!({"window": tl_json(&s.focus(args.get(1).ok_or_else(usage)?, args.iter().any(|a| a == "--click"))?)})),
         "act" => {

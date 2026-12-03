@@ -289,6 +289,15 @@ impl Session {
     pub fn focus_diag(&mut self, query: &str, allow_click: bool) -> Result<(Vec<String>, bool), WlrError> {
         let i = self.find(query)?;
         self.roundtrip()?;
+        if let Ok(p) = self.pointer() {
+            // wake a blanked/idle output with a 1px jiggle
+            p.motion(now_ms(), 1.0, 0.0);
+            p.frame();
+            p.motion(now_ms(), -1.0, 0.0);
+            p.frame();
+            let _ = self.roundtrip();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
         let mut log = vec![format!("seat_caps={} (1=pointer,2=keyboard,4=touch)", self.state.caps)];
         let h = self.state.toplevels[i].handle.clone();
         log.push(format!("before: {}", self.describe(i)));
@@ -417,6 +426,10 @@ impl Session {
         self.roundtrip()?;
         kbd.destroy();
         self.roundtrip()
+    }
+
+    pub fn layout_size(&self) -> Option<(i32, i32)> {
+        self.layout_extent().ok().map(|e| (e.2, e.3))
     }
 
     fn layout_extent(&self) -> Result<(i32, i32, i32, i32), WlrError> {

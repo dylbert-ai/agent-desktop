@@ -8,5 +8,6 @@
 pub mod keymap;
 mod session;
 pub mod testwin;
+pub mod uinput;
 
 pub use session::{Session, Toplevel, WlrError};
