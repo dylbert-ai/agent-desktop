@@ -225,15 +225,33 @@ impl ObservationOps for LinuxAdapter {
             return crate::system::list_windows(self.bus(), filter, deadline);
         }
         let base = crate::system::list_windows(self.bus(), filter, deadline);
-        let known = base.as_ref().map(|w| w.clone()).unwrap_or_default();
-        let extra = crate::system::wlroots_support::extra_windows(&known, filter);
         match base {
             Ok(mut windows) => {
+                let extra = crate::system::wlroots_support::extra_windows(&windows, filter);
                 windows.extend(extra);
                 Ok(windows)
             }
-            Err(_) if !extra.is_empty() => Ok(extra),
-            Err(e) => Err(e),
+            Err(error) => {
+                // The filter named nothing the accessibility tree knows. Offer
+                // only compositor windows that have no accessibility window.
+                let everything = agent_desktop_core::WindowFilter { focused_only: false, app: None };
+                let known = crate::system::list_windows(self.bus(), &everything, deadline).unwrap_or_default();
+                // `--app gnome-terminal` names the app loosely: retry with the
+                // accessibility name that contains it (`gnome-terminal-server`).
+                let loose = filter.app.as_deref().map(|q| q.to_lowercase());
+                if let Some(real) = known
+                    .iter()
+                    .map(|w| w.app.clone())
+                    .find(|a| loose.as_deref().is_some_and(|q| !q.is_empty() && a.to_lowercase().contains(q)))
+                {
+                    let retry = agent_desktop_core::WindowFilter { focused_only: filter.focused_only, app: Some(real) };
+                    if let Ok(windows) = crate::system::list_windows(self.bus(), &retry, deadline) {
+                        return Ok(windows);
+                    }
+                }
+                let extra = crate::system::wlroots_support::extra_windows(&known, filter);
+                if extra.is_empty() { Err(error) } else { Ok(extra) }
+            }
         }
     }
 
