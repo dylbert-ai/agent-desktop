@@ -79,7 +79,10 @@ pub(crate) fn ensure_unblocked(
         }
         let holds_frame = contains(&walk.root, frame);
         found_frame |= holds_frame;
-        if let Some(dialog) = blocker(&walk.root, &protected)? {
+        // A browser draws its own dialogs inside the page: the accessibility
+        // tree does not nest the page's controls under that dialog node, so a
+        // web-content target cannot be proven outside it.
+        if let Some(dialog) = blocker(&walk.root, &protected)?.filter(|_| !target.in_web_document()) {
             return Err(blocked(reader, &dialog).with_platform_detail(format!("modal={}{} target={}{} frame={}{} window_is_frame={}", dialog.bus_name(), dialog.path(), target.bus_name(), target.path(), frame.bus_name(), frame.path(), holds_frame)));
         }
         if holds_frame && shows_modal(&walk.root).is_ok_and(|modal| modal) {
