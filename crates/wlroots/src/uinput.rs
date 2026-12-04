@@ -211,6 +211,25 @@ impl Uinput {
     }
 }
 
+impl Uinput {
+    /// Real kernel wheel notches at (x, y): positive scrolls down. Browsers
+    /// that ignore a compositor-injected wheel honour a device wheel.
+    pub fn scroll(&mut self, x: i32, y: i32, steps: i32) -> Result<(), WlrError> {
+        self.ev(EV_ABS, 0, x.clamp(0, self.w - 1))?;
+        self.ev(EV_ABS, 1, y.clamp(0, self.h - 1))?;
+        self.syn()?;
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let dir = -steps.signum(); // REL_WHEEL: +1 is up
+        for _ in 0..steps.unsigned_abs() {
+            self.ev(EV_REL, 8, dir)?;
+            self.syn()?;
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        Ok(())
+    }
+}
+
 impl Drop for Uinput {
     fn drop(&mut self) {
         // SAFETY: valid fd, no argument.

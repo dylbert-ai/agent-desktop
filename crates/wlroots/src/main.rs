@@ -8,7 +8,7 @@ fn tl_json(t: &Toplevel) -> Value {
 }
 
 fn usage() -> WlrError {
-    WlrError("usage: agent-desktop-wlr <probe|testwin [MS]|act Q TEXT [--click]|diag Q [--click]|utype TEXT|ukey COMBO|uclick X Y|power [on|off]|globals|list|focus Q [--click]|close Q|max Q|unmax Q|type TEXT|key COMBO|click X Y [left|right|middle] [--double]|move X Y|scroll N|screenshot PATH [X,Y WxH]>".into())
+    WlrError("usage: agent-desktop-wlr <probe|testwin [MS]|act Q TEXT [--click]|diag Q [--click]|utype TEXT|ukey COMBO|uclick X Y|uscroll X Y N|power [on|off]|globals|list|focus Q [--click]|close Q|max Q|unmax Q|type TEXT|key COMBO|click X Y [left|right|middle] [--double]|move X Y|scroll N|screenshot PATH [X,Y WxH]>".into())
 }
 
 fn num(s: Option<&String>) -> Result<i32, WlrError> {
@@ -33,12 +33,16 @@ fn run(args: &[String]) -> Result<Value, WlrError> {
         let ms = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(20000);
         return agent_desktop_wlroots::testwin::run(ms).map(|v| json!({"summary": v}));
     }
-    if cmd.starts_with('u') && ["utype", "ukey", "uclick"].contains(&cmd.as_str()) {
+    if cmd.starts_with('u') && ["utype", "ukey", "uclick", "uscroll"].contains(&cmd.as_str()) {
         // size from the compositor when reachable, else 1024x768
         let (w, h) = Session::connect().ok().and_then(|s| s.layout_size()).unwrap_or((1024, 768));
         let mut u = agent_desktop_wlroots::uinput::Uinput::open(w, h)?;
         return match cmd.as_str() {
             "utype" => Ok(json!({"typed": u.type_text(args.get(1).ok_or_else(usage)?)?})),
+            "uscroll" => {
+                u.scroll(num(args.get(1))?, num(args.get(2))?, num(args.get(3))?)?;
+                Ok(json!({"scrolled": [args[1], args[2], args[3]]}))
+            }
             "ukey" => {
                 u.press(args.get(1).ok_or_else(usage)?)?;
                 Ok(json!({"pressed": args[1]}))

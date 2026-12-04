@@ -278,7 +278,17 @@ pub(crate) fn capture(target: &ScreenshotTarget, _deadline: Deadline) -> Result<
         let mut session = Session::connect().map_err(|e| failure(e.to_string(), false))?;
         let tops = session.toplevels().map_err(|e| failure(e.to_string(), false))?;
         let i = match_toplevel(window, &tops).map_err(|m| failure(m, false))?;
-        let top = tops.iter().find(|t| t.index == i).ok_or_else(|| failure("window vanished".into(), false))?;
+        let mut top = tops.iter().find(|t| t.index == i).ok_or_else(|| failure("window vanished".into(), false))?.clone();
+        if !top.fullscreen && !top.maximized {
+            // The compositor will not say where a floating window sits, so
+            // maximize it first (the same step element actions take).
+            session.set_maximized(&top.index.to_string(), true).map_err(|e| failure(e.to_string(), false))?;
+            let mut again = Session::connect().map_err(|e| failure(e.to_string(), false))?;
+            let tops = again.toplevels().map_err(|e| failure(e.to_string(), false))?;
+            top = tops.iter().find(|t| t.index == i).ok_or_else(|| failure("window vanished".into(), false))?.clone();
+            session = again;
+        }
+        let top = &top;
         let offset = top_offset();
         let (ox, oy) = origin_of(top, offset).map_err(|m| failure(m, false))?;
         let (x0, y0, w, h) = session.layout_extent().map_err(|e| failure(e.to_string(), false))?;
